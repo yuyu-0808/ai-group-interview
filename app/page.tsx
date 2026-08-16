@@ -97,6 +97,26 @@ export default function Home() {
   
   const [isStarted, setIsStarted] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
+
+  // 面试记录持久化到 localStorage：生成报告失败后刷新页面也不会丢记录
+  useEffect(() => {
+    const savedMessages = localStorage.getItem('ai_interview_messages');
+    const savedQuestion = localStorage.getItem('ai_interview_question');
+    if (savedMessages) {
+      try { setMessages(JSON.parse(savedMessages)); } catch {}
+    }
+    if (savedQuestion) setCurrentQuestion(savedQuestion);
+  }, []);
+
+  useEffect(() => {
+    if (messages.length > 0) {
+      localStorage.setItem('ai_interview_messages', JSON.stringify(messages));
+    }
+  }, [messages]);
+
+  useEffect(() => {
+    localStorage.setItem('ai_interview_question', currentQuestion);
+  }, [currentQuestion]);
   
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
