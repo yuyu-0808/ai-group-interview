@@ -37,6 +37,9 @@ yarn-error.log*
 # 显式排除本地环境变量（含真实 API Key，严禁提交）
 .env.local
 
+# 本地工作记忆（WorkBuddy 项目记忆，不提交）
+.workbuddy/
+
 # vercel
 .vercel
 

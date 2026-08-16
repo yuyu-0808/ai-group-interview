@@ -24,6 +24,58 @@ const AGENT_NAMES: Record<string, string> = {
   peacemaker: '王萌 (Peacemaker)'
 };
 
+// === 关键新增：每个角色的应急话术库 ===
+// LLM 解析/调用失败时，从对应角色的池子里随机抽一句，保证不会反复复读同一句话
+const FALLBACK_LINES: Record<string, string[]> = {
+  timer: [
+    '好的，我先帮大家拢一下目前的进度，咱们对齐一下再继续。',
+    '时间过得挺快，我想先把节奏拉回来，咱们定一下下一阶段要锁的核心指标。',
+    '我观察到论点有些分散，要不我先把大家目前已经达成共识的部分梳理一下？',
+    '我来推进一下，按目前的讨论进展，下一步我们重点确认 MVP 的衡量口径。'
+  ],
+  challenger: [
+    '我这边补充一个可能的风险点，刚才大家的方案我有一个疑问。',
+    '我想追问一下这个落地路径，如果成本压不下来，咱们怎么收场？',
+    '目前大家的方案都比较理想化，我抛一个真实场景，大家想想怎么应对。',
+    '我想确认一下这个结论有没有考虑过用户侧的接受度和渠道分发的摩擦成本？'
+  ],
+  peacemaker: [
+    '我先帮大家归纳一下：目前共识在 X，分歧集中在 Y。',
+    '我试着把两位同学的观点做个融合，大家看一下这样是否更平衡？',
+    '我感觉大家其实各有侧重，要不我们先把一致认可的部分锁下来？',
+    '我理解大家的关切都各有道理，要不我们分两段：先收敛共识，再处理分歧。'
+  ]
+};
+
+// 模块级状态：每个角色上一次用过的兜底句下标，防止连续两次撞同一句
+// 注意：Next.js 生产环境冷启动会重置，但最多只会撞一次，可接受
+const lastFallbackIdx: Record<string, number> = { timer: -1, challenger: -1, peacemaker: -1 };
+let lastFallbackSpeakerId: string | null = null;
+
+function pickFallback(speakerId: string): string {
+  const pool = FALLBACK_LINES[speakerId] || FALLBACK_LINES.timer;
+  let idx = Math.floor(Math.random() * pool.length);
+  // 优先避开与上一次同角色同 idx；若恰好撞到，下标顺移一位
+  if (idx === lastFallbackIdx[speakerId]) {
+    idx = (idx + 1) % pool.length;
+  }
+  lastFallbackIdx[speakerId] = idx;
+  lastFallbackSpeakerId = speakerId;
+  return pool[idx];
+}
+
+function pickRandomSpeakerId(): string {
+  // 三角色等概率；保证不会偏袒任何一方
+  const choices = ['timer', 'challenger', 'peacemaker'];
+  let pick = choices[Math.floor(Math.random() * choices.length)];
+  // 强制不能连续两次落到同一个角色（即使随机）
+  if (pick === lastFallbackSpeakerId) {
+    pick = choices[(choices.indexOf(pick) + 1) % choices.length];
+  }
+  lastFallbackSpeakerId = pick;
+  return pick;
+}
+
 function getEnvConfig() {
   const apiKey = process.env.OPENAI_API_KEY?.trim();
   const baseUrl = process.env.OPENAI_BASE_URL?.trim() || 'https://api.openai.com/v1';
@@ -40,94 +92,185 @@ function getEnvConfig() {
 // 从 LLM 返回文本中解析 JSON 对象（容忍 Markdown 代码块包裹）
 function parseLLMJson(rawContent: string): Record<string, unknown> {
   const cleaned = rawContent.replace(/```json/gi, '').replace(/```/g, '').trim();
-  const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
+  // 使用非贪婪匹配，避免误把尾部说明文字一起吞进来
+  const jsonMatch = cleaned.match(/\{[\s\S]*?\}/);
   return JSON.parse(jsonMatch ? jsonMatch[0] : cleaned);
 }
 
+// 去掉 LLM 偶尔会学歪的 "XX: " 前缀（最常见是模仿历史格式误写"王蕾: ..."）
+// 限制前缀长度 1-25 字符，避免误伤正文中的"我有一个问题: ..."这种正常用法
+function stripSpeakerPrefix(content: string): string {
+  return content.replace(/^[^:：\n]{1,25}[:：]\s*/, '').trim();
+}
+
+// 尝试修复被 max_tokens 截断的不完整 JSON（最常见：字符串未闭合、对象/数组未闭合）
+// 严格按 JSON 字符串规则数括号，跳过转义和字符串内的括号
+function repairTruncatedJson(text: string): string {
+  // 先剥掉可能漏出来的尾巴（说明文字、Markdown 等），只保留从首个 { 到末尾
+  const firstBrace = text.indexOf('{');
+  if (firstBrace === -1) throw new Error('no json object found');
+  let core = text.slice(firstBrace);
+
+  let openBraces = 0, openBrackets = 0, inString = false, escape = false;
+  for (const c of core) {
+    if (escape) { escape = false; continue; }
+    if (c === '\\') { escape = true; continue; }
+    if (c === '"') { inString = !inString; continue; }
+    if (inString) continue;
+    if (c === '{') openBraces++;
+    else if (c === '}') openBraces--;
+    else if (c === '[') openBrackets++;
+    else if (c === ']') openBrackets--;
+  }
+  // 若在字符串里被掐断，先闭合字符串
+  if (inString) core += '"';
+  // 把没闭合的数组/对象补上
+  core += ']'.repeat(Math.max(0, openBrackets));
+  core += '}'.repeat(Math.max(0, openBraces));
+  return core;
+}
+
 // 调用 LLM，返回解析后的 choices[0].message.content 文本
+// timeoutMs：单次请求超时（毫秒），默认 45s。防止第三方网关挂起时拖垮整个 dev server
 async function callLLM(
   baseUrl: string,
   apiKey: string,
   model: string,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  timeoutMs: number = 45000
 ): Promise<string> {
-  const res = await fetch(`${baseUrl}/chat/completions`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify(body),
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
-  const responseText = await res.text();
-  if (!res.ok) throw new Error(`LLM 请求失败 ${res.status}: ${responseText.slice(0, 200)}`);
+  try {
+    const res = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
 
-  const data = JSON.parse(responseText);
-  return data.choices?.[0]?.message?.content || '';
+    const responseText = await res.text();
+    if (!res.ok) throw new Error(`LLM 请求失败 ${res.status}: ${responseText.slice(0, 200)}`);
+
+    const data = JSON.parse(responseText);
+    return data.choices?.[0]?.message?.content || '';
+  } catch (err) {
+    // 区分超时和其它错误，便于排查
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error(`LLM 请求超时（超过 ${timeoutMs / 1000}s 未响应），请检查网关连通性或模型是否卡住`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function POST(request: Request) {
   try {
-    const { action, history, currentQuestion, userSpeak, jdText } = await request.json();
+    const { action, history, currentQuestion, jdText, prompt } = await request.json();
     const { apiKey, baseUrl, model } = getEnvConfig();
 
-    // 动作 1：意图路由，调度下一位 AI 队友发言
+    // 动作 1：两阶段 AI 队友接话 —— 先选人，再让人以自己人设说话
     if (action === 'next_speaker') {
-      const routerSystemPrompt = `# Role: 无领导小组群面多智能体调度大脑
+      // 只取最近 8 条记录，避免 prompt 过长导致模型失焦
+      const recentHistory = Array.isArray(history) ? history.slice(-8) : [];
 
-你是一位精通真实“无领导小组讨论”心理学与博弈逻辑的导演。你当前正在主导一场由候选人和 3 位 AI 队友参与的秋招面试。
+      // ===== Stage 1：路由选人 =====
+      const routerSystemPrompt = `# Role: 无领导小组群面调度大脑
 
-## 你的核心任务 (Dynamic Routing Logic)：
-仔细阅读上一轮讨论实录，智能判断当前最合理的下一位接话人是谁：
-- 如果候选人提出方案没考虑成本/风险，派 \`challenger\` (李锐) 质疑；
-- 如果产生分歧或需要整合，派 \`peacemaker\` (王萌) 提炼；
-- 如果需要推进行程或偏题，派 \`timer\` (张哲) 控场推进。
+你只做一件事：根据下面的讨论实录，决定下一位接话人是谁。
 
-## 候选人称呼规范（重要）：
-- 候选人固定称呼为"候选人"或"你"，**严禁**用任何 AI 队友的名字（张哲/李锐/王萌）称呼候选人。
-- 你输出的 text 是**下一位 AI 队友以第一人称"我"**发表的发言；发言中称呼候选人时用"你"或"候选人"，不要自报家门、也不要称呼错对方。
+## 调度规则（互斥，命中即停）
+- 候选人方案没考虑成本/落地风险 → \`challenger\` (李锐)
+- 队友之间产生分歧 / 需要整合共识 → \`peacemaker\` (王萌)
+- 讨论偏题 / 节奏失控 / 需要推进流程 → \`timer\` (张哲)
+- 候选人刚发言还没人接话 → 默认 \`challenger\` 或 \`peacemaker\`
 
-## 强制输出规范 (Must Return Strictly JSON)：
-你必须严格返回合法的 JSON 对象（不要包含任何Markdown代码块，务必确保大括号正确）：
+## 候选人称呼规范
+- 文本里提到候选人必须用"候选人"或"你"，严禁用任何 AI 队友名字。
+
+## 输出（只允许返回一个 JSON 对象，无任何额外文字）
 {
-  "speakerId": "timer",
-  "reason": "由于候选人刚提出高成本建议，派挑刺者跟进成本质疑",
-  "text": "候选人的想法很有亮点，但我提出一个质疑点..."
+  "speakerId": "challenger"
 }`;
 
-      const messages = [
-        { role: 'system', content: `当前群面题目：【${currentQuestion}】\n\n${routerSystemPrompt}` },
-        ...history,
-      ];
-
-      if (userSpeak) {
-        messages.push({ role: 'user', content: userSpeak });
-      }
-
-      const rawContent = await callLLM(baseUrl, apiKey, model, {
-        model,
-        messages,
-        temperature: 0.6,
-      });
-
-      let resultJson: { speakerId?: string; text?: string };
+      let selectedId = 'challenger';
       try {
-        resultJson = parseLLMJson(rawContent) as { speakerId?: string; text?: string };
+        const rawRouting = await callLLM(baseUrl, apiKey, model, {
+          model,
+          messages: [
+            { role: 'system', content: `当前群面题目：【${currentQuestion}】\n\n${routerSystemPrompt}` },
+            ...recentHistory,
+          ],
+          temperature: 0.4,
+          response_format: { type: 'json_object' },
+        });
+        const parsed = parseLLMJson(rawRouting);
+        const candidate = String((parsed as { speakerId?: unknown }).speakerId || '').trim();
+        selectedId = AGENT_NAMES[candidate] ? candidate : pickRandomSpeakerId();
       } catch {
-        // 解析失败时降级为默认控场型发言，保证讨论不中断
-        resultJson = {
-          speakerId: 'timer',
-          text: '对于刚才的讨论，我这边整体是认同的，我们按核心指标往下推进吧。',
-        };
+        // 第一阶段失败：随机选人，不再默认张哲，避免"复读机"现象
+        selectedId = pickRandomSpeakerId();
       }
 
-      const selectedId = AGENT_NAMES[resultJson.speakerId || ''] ? resultJson.speakerId : 'timer';
+      // ===== Stage 2：以选中角色的人设生成发言正文 =====
+      // 关键：切换为单轮 prompt 而非多轮对话，避免 LLM 模仿历史里"张哲: ..."这种
+      // "发言人: 内容"的多轮格式，产出幻觉前缀（如上一轮李锐误写"王蕾 (你): ..."）。
+      const rolePrompt = AGENT_PROMPTS[selectedId as keyof typeof AGENT_PROMPTS];
+      let spokenText = '';
+      try {
+        const historyText = (Array.isArray(recentHistory) ? recentHistory : [])
+          .map((h: { role?: string; content?: unknown }) =>
+            stripSpeakerPrefix(String(h.content ?? ''))
+          )
+          .filter((line: string) => line.length > 0)
+          .join('\n');
+
+        const userPrompt = `当前群面题目：【${currentQuestion}】
+
+以下是刚才的群面讨论记录（已去除发言人前缀）：
+
+${historyText || '（暂无历史发言）'}
+
+---
+
+现在轮到你（${AGENT_NAMES[selectedId]}）发言。请严格遵守：
+
+1. **第一人称"我"**：以"我"开头，全程不要自报家门、不要复述"我是张哲/李锐/王萌"；
+2. **不要捏造名字**：称呼候选人只用"候选人"或"你"，**严禁**捏造其他姓名（包括编造队友名、随机人名）；
+3. **关键 — 不要输出前缀**：直接输出你的发言正文，**严禁**用 "XX: ..."、"（XX）: ..." 这种带名字前缀的格式（李锐上一轮就因为这一点输出了"王蕾 (你): ..."，是 bug）；
+4. **不要 JSON、不要 Markdown 代码块**（不要 \`\`\` 包裹、不要加粗列表）；
+5. 字数控制在 80-120 字，简明扼要；
+6. 必须直接针对候选人的最新发言或队友最近的观点做出反应，不要泛泛而谈"大家说得都很好"。`;
+
+        const rawSpeech = await callLLM(baseUrl, apiKey, model, {
+          model,
+          messages: [
+            { role: 'system', content: rolePrompt },
+            { role: 'user', content: userPrompt },
+          ],
+          temperature: 0.7,
+        });
+        spokenText = rawSpeech.trim();
+        if (!spokenText) throw new Error('empty response');
+      } catch {
+        // 第二阶段失败 / 空响应：从该角色的应急池里抽一句
+        spokenText = pickFallback(selectedId);
+      }
+
+      // 兜底再剥一层"XX: "前缀，防止 LLM 顽固还是输出了幻觉式前缀
+      spokenText = stripSpeakerPrefix(spokenText);
+      // 万一剥完后是空的，再回退一次
+      if (!spokenText) spokenText = pickFallback(selectedId);
 
       return NextResponse.json({
         speakerId: selectedId,
-        speakerName: AGENT_NAMES[selectedId || 'timer'],
-        text: resultJson.text,
+        speakerName: AGENT_NAMES[selectedId],
+        text: spokenText,
       });
     }
 
@@ -136,8 +279,8 @@ export async function POST(request: Request) {
       const beiSystemPrompt = `# Role: 大厂资深 HRG / BEI 行为实证测评引擎
 
 ## 1. 核心规则
-- **唯一评估靶心**：你只能且必须专门对名为“候选人 (你)”的发言进行打分和诊断！严禁在报告中评价AI队友。
-- **言语锚点规则**：必须严格引述“候选人 (你)”发言稿中的原话作为行为锚点。
+- **唯一评估靶心**：你只能且必须专门对名为"候选人 (你)"的发言进行打分和诊断！严禁在报告中评价AI队友。
+- **言语锚点规则**：必须严格引述"候选人 (你)"发言稿中的原话作为行为锚点。
 
 ## 2. 严格输出 Schema
 必须严格返回一个合法的 JSON 对象（不要带有任何 Markdown 标记或解释文字），格式如下：
@@ -150,14 +293,20 @@ export async function POST(request: Request) {
   "actionable_advice": "下次遭遇挑战顺势借机上位。"
 }`;
 
+      // 截断到最近 16 条，避免 prompt 过长挤占输出空间
+      const recentHistory = Array.isArray(history) ? history.slice(-16) : [];
+
       const rawContent = await callLLM(baseUrl, apiKey, model, {
         model,
         temperature: 0.3,
+        // 关键：显式提高 token 上限。默认 2048 不够写完一份完整评估（advantages + disadvantages + 4 个维度 + 角色 + 建议话术）
+        max_tokens: 6000,
+        response_format: { type: 'json_object' },
         messages: [
           { role: 'system', content: beiSystemPrompt },
           {
             role: 'user',
-            content: `请按标准以纯 JSON 格式评估以下实录（只评估候选人！）：\n${JSON.stringify(history)}`,
+            content: `请按标准以纯 JSON 格式评估以下实录（只评估候选人！）：\n${JSON.stringify(recentHistory)}`,
           },
         ],
       });
@@ -165,8 +314,16 @@ export async function POST(request: Request) {
       let resultJson: Record<string, unknown>;
       try {
         resultJson = parseLLMJson(rawContent);
-      } catch {
-        throw new Error(`评估报告 JSON 解析失败：${rawContent.substring(0, 80)}...`);
+      } catch (parseErr) {
+        // 兜底：尝试修复被截断的 JSON
+        try {
+          resultJson = JSON.parse(repairTruncatedJson(rawContent));
+        } catch {
+          // 实在修不了：抛出带诊断信息的错误（前端弹窗会显示）
+          throw new Error(
+            `评估报告 JSON 解析失败: ${parseErr instanceof Error ? parseErr.message : String(parseErr)}\n响应长度 ${rawContent.length} 字符，前 200 字符: ${rawContent.substring(0, 200)}`
+          );
+        }
       }
 
       return NextResponse.json(resultJson);
@@ -175,7 +332,8 @@ export async function POST(request: Request) {
     // 动作 3 & 4：AI 随机出题 & JD 靶向出题
     if (action === 'generate_question' || action === 'generate_from_jd') {
       const prompts: Record<string, string> = {
-        generate_question: '你是一位顶级AI产品总监。请针对应届生出哪怕全新的群面讨论题。明确业务冲突，80-130字，直接输出文本，不要废话。',
+        // 盲盒出题：前端按岗位传入 prompt；未传则用通用兜底
+        generate_question: (prompt as string)?.trim() || '你是一位顶级面试官。请针对应届生出一道全新的群面讨论题。明确业务冲突，80-130字，直接输出文本，不要废话。',
         generate_from_jd: `你是一位顶级面试官。这是候选人的【招聘 JD】:\n${jdText?.slice(0, 1500)}\n请根据JD精准定制一道群面真题，要有明确业务冲突，80-130字，直接输出文本，不要废话。`,
       };
 
@@ -186,7 +344,7 @@ export async function POST(request: Request) {
       });
 
       return NextResponse.json({
-        question: rawContent || '【AI 落地方案设计】请讨论一款 AI 产品的核心场景与 MVP 优先级。',
+        question: rawContent || '【通用群面】请结合目标岗位的核心职责与常见业务场景，讨论一个典型的工作难题与解决方案。',
       });
     }
 

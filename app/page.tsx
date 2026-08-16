@@ -19,22 +19,112 @@ type EvaluationReport = {
   actionable_advice: string;
 };
 
-const PRESET_QUESTIONS = [
+// 岗位配置：每个岗位一套真题 + 盲盒出题 prompt
+// 群面多智能体 / BEI 评估逻辑本身岗位无关，只有「题库」和「出题 prompt」跟岗位绑定
+type Position = {
+  id: string;
+  label: string;        // 中文岗位名
+  titleEn: string;      // 英文标题（用于页面 Header）
+  questions: { label: string; value: string }[];
+  blindBoxPrompt: string; // AI 盲盒出题 system prompt
+};
+
+const POSITIONS: Position[] = [
   {
-    label: "🔥 经典：电商 Z 世代 AI 购物助手 MVP 设计",
-    value: "【AI 落地方案设计】某电商平台拟上线一款针对 Z 世代的 AI 购物助手，请讨论其核心切入场景、MVP 阶段功能优先级，并制定上线后的核心衡量指标。"
+    id: "pm",
+    label: "AI 产品经理",
+    titleEn: "AI Product Manager",
+    blindBoxPrompt: "你是一位顶级 AI 产品总监。请针对应届生出一道全新的群面讨论题。明确业务冲突，80-130字，直接输出文本，不要废话。",
+    questions: [
+      {
+        label: "🔥 经典：电商 Z 世代 AI 购物助手 MVP 设计",
+        value: "【AI 落地方案设计】某电商平台拟上线一款针对 Z 世代的 AI 购物助手，请讨论其核心切入场景、MVP 阶段功能优先级，并制定上线后的核心衡量指标。"
+      },
+      {
+        label: "💼 商业化：B 端大模型知识库定价与 Token 核算",
+        value: "【B 端 AI 商业化】某 SFA（销售自动化）企业拟上线大模型智能助手，面临调用成本高与客户付费意愿不明的矛盾。请讨论企业级 Token 计费模式、定价策略以及如何衡量 ROI。"
+      },
+      {
+        label: "💬 社交：打破社交冰点的 AI Agent 社交产品",
+        value: "【AI 社交产品】为解决年轻人“想社交但不想暴露朋友圈”的矛盾，拟做一款“由个人 Agent 协助社交”的 App。请讨论核心机制设计、隐私保护边界以及冷启动策略。"
+      },
+      {
+        label: "🚗 智能座舱：车载 AI 语音助手个性化与容错",
+        value: "【出海与智能化】某车企准备拓展海外年轻群体的智能座舱业务，拟设计基于多模态大模型的车载 AI 伙伴，请讨论核心功能优先级、可能存在的 Badcase 及风险避坑策略。"
+      }
+    ]
   },
   {
-    label: "💼 商业化：B 端大模型知识库定价与 Token 核算",
-    value: "【B 端 AI 商业化】某 SFA（销售自动化）企业拟上线大模型智能助手，面临调用成本高与客户付费意愿不明的矛盾。请讨论企业级 Token 计费模式、定价策略以及如何衡量 ROI。"
+    id: "backend",
+    label: "后端工程师",
+    titleEn: "Backend Engineer",
+    blindBoxPrompt: "你是一位顶级后端架构师。请针对应届生出一道全新的群面讨论题。明确技术取舍或架构冲突，80-130字，直接输出文本，不要废话。",
+    questions: [
+      {
+        label: "⚡ 高并发：秒杀系统架构设计",
+        value: "【高并发系统设计】某电商平台双11秒杀活动，峰值 QPS 达 10 万，请讨论系统架构设计思路、库存扣减一致性方案，以及如何防止超卖。"
+      },
+      {
+        label: "🗄️ 分布式：缓存一致性难题",
+        value: "【分布式系统】某业务引入 Redis 缓存后出现缓存与数据库数据不一致的问题，请讨论缓存更新策略、失效机制，以及如何在高并发下保证最终一致性。"
+      },
+      {
+        label: "🔧 微服务：拆分与服务治理",
+        value: "【架构演进】某单体应用面临性能瓶颈与团队协作困难，拟进行微服务拆分，请讨论拆分边界划分原则、服务间通信方案，以及引入微服务带来的新挑战与应对。"
+      },
+      {
+        label: "📊 存储：分库分表方案",
+        value: "【数据存储】某业务单表数据量已达数亿行，查询性能急剧下降，请讨论分库分表方案设计、分片键选择，以及跨分片查询的解决方案。"
+      }
+    ]
   },
   {
-    label: "💬 社交：打破社交冰点的 AI Agent 社交产品",
-    value: "【AI 社交产品】为解决年轻人“想社交但不想暴露朋友圈”的矛盾，拟做一款“由个人 Agent 协助社交”的 App。请讨论核心机制设计、隐私保护边界以及冷启动策略。"
+    id: "data",
+    label: "数据分析师",
+    titleEn: "Data Analyst",
+    blindBoxPrompt: "你是一位顶级数据分析专家。请针对应届生出一道全新的群面讨论题。明确业务问题与分析冲突，80-130字，直接输出文本，不要废话。",
+    questions: [
+      {
+        label: "📉 归因：用户留存率下降分析",
+        value: "【增长分析】某 App 近一个月次日留存率从 40% 跌至 30%，请讨论归因分析框架、可能的影响因素，以及如何设计实验验证你的假设。"
+      },
+      {
+        label: "🧭 体系：搭建北极星指标体系",
+        value: "【指标体系】某内容社区拟搭建北极星指标体系，请讨论北极星指标的选择标准、如何拆解为过程指标，以及指标口径的统一问题。"
+      },
+      {
+        label: "🧪 实验：AB 测试设计",
+        value: "【实验设计】某电商平台拟上线新首页推荐算法，请讨论 AB 测试的实验设计、样本量与分层策略，以及如何避免辛普森悖论等统计陷阱。"
+      },
+      {
+        label: "📦 波动：GMV 下滑归因",
+        value: "【业务诊断】某电商平台 Q2 GMV 环比下滑 15%，请讨论如何搭建归因框架、从流量/转化/客单价维度拆解，并定位核心问题。"
+      }
+    ]
   },
   {
-    label: "🚗 智能座舱：车载 AI 语音助手个性化与容错",
-    value: "【出海与智能化】某车企准备拓展海外年轻群体的智能座舱业务，拟设计基于多模态大模型的车载 AI 伙伴，请讨论核心功能优先级、可能存在的 Badcase 及风险避坑策略。"
+    id: "marketing",
+    label: "市场运营",
+    titleEn: "Marketing & Operations",
+    blindBoxPrompt: "你是一位顶级市场运营总监。请针对应届生出一道全新的群面讨论题。明确业务冲突与资源约束，80-130字，直接输出文本，不要废话。",
+    questions: [
+      {
+        label: "🚀 冷启动：新品从 0 到 1 增长",
+        value: "【增长策略】某新产品即将上线，预算有限，请讨论冷启动阶段的增长策略、种子用户获取方式，以及如何设计拉新裂变机制。"
+      },
+      {
+        label: "⚖️ 取舍：拉新 vs 留存资源分配",
+        value: "【运营策略】某产品增长放缓，运营预算有限，请讨论在拉新与留存之间的资源分配原则、如何衡量两者的 ROI，以及优先级排序。"
+      },
+      {
+        label: "💬 私域：流量运营方案",
+        value: "【私域运营】某品牌拟构建私域流量池，请讨论私域用户的分层运营策略、内容与活动设计，以及如何平衡私域与公域的投入。"
+      },
+      {
+        label: "🎯 投放：预算有限下的渠道策略",
+        value: "【渠道投放】某产品月预算仅 50 万，请讨论渠道选择与投放策略、如何建立投放效果评估体系，以及多渠道间的资源协同。"
+      }
+    ]
   }
 ];
 
@@ -93,7 +183,21 @@ export default function Home() {
     scrollThumbHover: isDarkMode ? "rgba(255, 255, 255, 0.25)" : "rgba(0, 0, 0, 0.25)",
   };
 
-  const [currentQuestion, setCurrentQuestion] = useState(PRESET_QUESTIONS[0].value);
+  // 当前选中岗位（默认 AI 产品经理）
+  const [selectedPositionId, setSelectedPositionId] = useState("pm");
+  const [customPositionName, setCustomPositionName] = useState("");
+  // 自定义岗位：用户输入名字，动态生成一个临时岗位对象
+  const selectedPosition: Position = selectedPositionId === "custom"
+    ? {
+        id: "custom",
+        label: customPositionName.trim() || "自定义岗位",
+        titleEn: "AI Group Interview",
+        questions: [],
+        blindBoxPrompt: `你是一位顶级${customPositionName.trim() || "专业"}面试官。请针对应届生出一道全新的群面讨论题。明确业务冲突，80-130字，直接输出文本，不要废话。`,
+      }
+    : (POSITIONS.find((p) => p.id === selectedPositionId) || POSITIONS[0]);
+
+  const [currentQuestion, setCurrentQuestion] = useState(POSITIONS[0].questions[0]?.value || "");
   
   const [isStarted, setIsStarted] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -102,11 +206,21 @@ export default function Home() {
   useEffect(() => {
     const savedMessages = localStorage.getItem('ai_interview_messages');
     const savedQuestion = localStorage.getItem('ai_interview_question');
+    const savedPosition = localStorage.getItem('ai_interview_position');
     if (savedMessages) {
       try { setMessages(JSON.parse(savedMessages)); } catch {}
     }
     if (savedQuestion) setCurrentQuestion(savedQuestion);
+    if (savedPosition) {
+      setSelectedPositionId(savedPosition);
+      // 自定义岗位没有预设题，恢复时清空题目，避免残留产品经理的默认题
+      if (savedPosition === "custom") setCurrentQuestion("");
+    }
   }, []);
+
+  useEffect(() => {
+    localStorage.setItem('ai_interview_position', selectedPositionId);
+  }, [selectedPositionId]);
 
   useEffect(() => {
     if (messages.length > 0) {
@@ -179,13 +293,27 @@ export default function Home() {
     }
   };
 
+  // 切换岗位：联动标题/角色/题库
+  const handlePositionChange = (posId: string) => {
+    setSelectedPositionId(posId);
+    if (posId === "custom") {
+      // 切到自定义：清空题目，引导用户用盲盒或贴 JD 出题
+      resetDiscussion("");
+      return;
+    }
+    const pos = POSITIONS.find((p) => p.id === posId);
+    if (pos && pos.questions.length > 0) {
+      resetDiscussion(pos.questions[0].value);
+    }
+  };
+
   const handleAiGenerateQuestion = async () => {
     if (generatingQ) return;
     setGeneratingQ(true);
     try {
       const res = await fetch("/api/interview", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "generate_question" }),
+        body: JSON.stringify({ action: "generate_question", prompt: selectedPosition.blindBoxPrompt }),
       });
       const data = await res.json();
       if (res.ok && data.question) {
@@ -316,7 +444,7 @@ export default function Home() {
               <span className={`relative inline-flex h-2.5 w-2.5 rounded-full ${isStarted ? 'bg-emerald-500 shadow-[0_0_10px_#10b981]' : 'bg-slate-400'}`}></span>
             </div>
             <h1 className={`font-semibold tracking-wide text-sm md:text-base bg-gradient-to-r bg-clip-text text-transparent transition-all duration-500 ${theme.titleText}`}>
-              AI Product Manager Assessment
+              {selectedPosition.titleEn} Assessment
             </h1>
           </div>
           
@@ -375,7 +503,7 @@ export default function Home() {
               { id: "timer", name: "张哲", role: "Leader / 控场" },
               { id: "challenger", name: "李锐", role: "Challenger / 挑战" },
               { id: "peacemaker", name: "王萌", role: "Peacemaker / 整合" },
-              { id: "user", name: "你 (Candidate)", role: "AI 产品经理" },
+              { id: "user", name: "你 (Candidate)", role: selectedPosition.label },
             ].map((item) => {
               const isActive = activeSpeaker === item.id;
               return (
@@ -402,15 +530,41 @@ export default function Home() {
           {/* Chat Area */}
           <div className="flex flex-1 flex-col relative">
             <div className={`border-b p-5 backdrop-blur-md transition-all duration-500 ${theme.topicPanel}`}>
+              {/* 目标岗位选择 */}
+              <div className="flex flex-wrap items-center gap-3 mb-3">
+                <span className={`text-xs font-bold uppercase tracking-widest flex items-center gap-2 ${theme.topicTitle}`}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>
+                  目标岗位
+                </span>
+                <select value={selectedPositionId} onChange={(e) => handlePositionChange(e.target.value)} className={`h-8 rounded-lg border px-3 text-xs outline-none transition-colors ${theme.topicSelect}`}>
+                  {POSITIONS.map((p) => <option key={p.id} value={p.id} className={isDarkMode ? "bg-slate-900" : "bg-white"}>{p.label}</option>)}
+                  <option value="custom" className={isDarkMode ? "bg-slate-900" : "bg-white"}>➕ 自定义岗位</option>
+                </select>
+                {selectedPositionId === "custom" && (
+                  <input
+                    value={customPositionName}
+                    onChange={(e) => setCustomPositionName(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
+                    placeholder="输入岗位名（如：前端工程师）"
+                    className={`h-8 rounded-lg border px-3 text-xs outline-none transition-colors w-48 ${theme.topicSelect}`}
+                  />
+                )}
+              </div>
+
+              {/* 题目选择 */}
               <div className="flex flex-wrap items-center justify-between gap-4 mb-3">
                 <span className={`text-xs font-bold uppercase tracking-widest flex items-center gap-2 ${theme.topicTitle}`}>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
                   Discussion Topic
                 </span>
                 <div className="flex items-center gap-2">
-                  <select onChange={(e) => resetDiscussion(e.target.value)} className={`h-8 rounded-lg border px-3 text-xs outline-none transition-colors ${theme.topicSelect}`}>
-                    {PRESET_QUESTIONS.map((q, idx) => <option key={idx} value={q.value} className={isDarkMode ? "bg-slate-900" : "bg-white"}>{q.label}</option>)}
-                  </select>
+                  {selectedPosition.questions.length > 0 ? (
+                    <select onChange={(e) => resetDiscussion(e.target.value)} className={`h-8 rounded-lg border px-3 text-xs outline-none transition-colors ${theme.topicSelect}`}>
+                      {selectedPosition.questions.map((q, idx) => <option key={idx} value={q.value} className={isDarkMode ? "bg-slate-900" : "bg-white"}>{q.label}</option>)}
+                    </select>
+                  ) : (
+                    <span className={`text-xs ${theme.modalTextSub}`}>自定义岗位：请用盲盒或贴 JD 出题</span>
+                  )}
                   <button onClick={handleAiGenerateQuestion} disabled={generatingQ} className="h-8 rounded-lg bg-indigo-500/10 border border-indigo-500/20 px-3 text-xs font-medium text-indigo-500 hover:bg-indigo-500/20 transition-colors">
                     {generatingQ ? "🤖..." : "✨ AI 盲盒随机"}
                   </button>
@@ -423,7 +577,7 @@ export default function Home() {
                 </div>
               </div>
               <div className={`rounded-xl border p-4 text-sm leading-relaxed transition-colors duration-500 ${theme.topicText}`}>
-                {currentQuestion}
+                {currentQuestion || "请选择题目，或使用「AI 盲盒随机」/「贴 JD 靶向出题」生成"}
               </div>
             </div>
 
