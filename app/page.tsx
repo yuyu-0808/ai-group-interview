@@ -1,0 +1,665 @@
+"use client";
+
+import { useState, useEffect, useRef } from "react";
+
+type Message = {
+  id: string;
+  speaker: string;
+  text: string;
+  isUser: boolean;
+  avatarBg: string;
+};
+
+type EvaluationReport = {
+  score: number;
+  role_tag: string;
+  dimensions: { logic: number; leadership: number; teamwork: number; business_sense: number };
+  advantages: { point: string; evidence: string }[];
+  disadvantages: { point: string; evidence: string; better_answer_demo?: string }[];
+  actionable_advice: string;
+};
+
+const PRESET_QUESTIONS = [
+  {
+    label: "🔥 经典：电商 Z 世代 AI 购物助手 MVP 设计",
+    value: "【AI 落地方案设计】某电商平台拟上线一款针对 Z 世代的 AI 购物助手，请讨论其核心切入场景、MVP 阶段功能优先级，并制定上线后的核心衡量指标。"
+  },
+  {
+    label: "💼 商业化：B 端大模型知识库定价与 Token 核算",
+    value: "【B 端 AI 商业化】某 SFA（销售自动化）企业拟上线大模型智能助手，面临调用成本高与客户付费意愿不明的矛盾。请讨论企业级 Token 计费模式、定价策略以及如何衡量 ROI。"
+  },
+  {
+    label: "💬 社交：打破社交冰点的 AI Agent 社交产品",
+    value: "【AI 社交产品】为解决年轻人“想社交但不想暴露朋友圈”的矛盾，拟做一款“由个人 Agent 协助社交”的 App。请讨论核心机制设计、隐私保护边界以及冷启动策略。"
+  },
+  {
+    label: "🚗 智能座舱：车载 AI 语音助手个性化与容错",
+    value: "【出海与智能化】某车企准备拓展海外年轻群体的智能座舱业务，拟设计基于多模态大模型的车载 AI 伙伴，请讨论核心功能优先级、可能存在的 Badcase 及风险避坑策略。"
+  }
+];
+
+export default function Home() {
+  const [isDarkMode, setIsDarkMode] = useState(false);
+
+  // 动态主题配色字典
+  const theme = {
+    bgRoot: isDarkMode ? "bg-[#080B12] text-slate-100" : "bg-[#F4F7FB] text-slate-800",
+    glowTop: isDarkMode ? "bg-indigo-900/20" : "bg-blue-300/30",
+    glowBottom: isDarkMode ? "bg-purple-900/10" : "bg-indigo-300/20",
+    header: isDarkMode ? "border-white/5 bg-white/[0.02]" : "border-slate-200/60 bg-white/70 shadow-sm",
+    titleText: isDarkMode ? "from-white to-slate-400" : "from-slate-800 to-slate-500",
+    
+    timerText: isDarkMode ? "text-amber-400 drop-shadow-[0_0_8px_rgba(251,191,36,0.5)] border-white/10 bg-white/5" : "text-amber-600 font-bold border-amber-200 bg-amber-50 shadow-sm",
+    btnPauseOn: isDarkMode ? "bg-emerald-500/20 text-emerald-400 shadow-[0_0_10px_rgba(16,185,129,0.2)]" : "bg-emerald-100 text-emerald-700 border-emerald-300 shadow-sm",
+    btnPauseOff: isDarkMode ? "text-slate-400 hover:bg-white/10 hover:text-white" : "text-slate-500 hover:bg-slate-100 hover:text-slate-800 border-transparent",
+    
+    sidebar: isDarkMode ? "border-white/5 bg-white/[0.01]" : "border-slate-200/60 bg-white/40 shadow-[1px_0_10px_rgba(0,0,0,0.02)]",
+    cardActive: isDarkMode ? "border-white/20 bg-white/10 shadow-[0_0_20px_rgba(255,255,255,0.05)] scale-[1.02]" : "border-indigo-200 bg-white shadow-[0_4px_15px_rgba(99,102,241,0.08)] scale-[1.02]",
+    cardInactive: isDarkMode ? "bg-white/[0.02] border-white/5 hover:bg-white/5" : "bg-white/60 border-slate-200/50 hover:bg-white/90",
+    cardTextMain: isDarkMode ? "text-white" : "text-slate-800",
+    cardTextSub: isDarkMode ? "text-slate-400" : "text-slate-500",
+    avatarBg: isDarkMode ? "bg-white/10 text-white" : "bg-slate-100 text-slate-700 border border-slate-200",
+    
+    topicPanel: isDarkMode ? "border-white/5 bg-white/[0.01]" : "border-slate-200/50 bg-white/60 shadow-sm",
+    topicTitle: isDarkMode ? "text-indigo-400" : "text-indigo-600",
+    topicSelect: isDarkMode ? "border-white/10 bg-white/5 text-slate-300 hover:bg-white/10 focus:border-indigo-500/50" : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50 focus:border-indigo-400 shadow-sm",
+    topicText: isDarkMode ? "border-white/5 bg-black/20 text-slate-200" : "border-slate-200/60 bg-slate-50 text-slate-700 shadow-inner",
+    
+    btnAction: isDarkMode ? "bg-white/5 border-white/10 text-slate-300 hover:bg-white/10" : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50 shadow-sm",
+    aiBubble: isDarkMode ? "bg-white/5 border-white/10 text-slate-200" : "bg-white border-slate-200/60 text-slate-700 shadow-sm",
+    
+    inputPanel: isDarkMode ? "border-white/5 bg-white/[0.02]" : "border-slate-200/60 bg-white/70 shadow-[0_-4px_20px_rgba(0,0,0,0.02)]",
+    inputBoxWrapper: isDarkMode ? "border-white/10 bg-black/40 focus-within:border-indigo-500/50 focus-within:ring-indigo-500/20" : "border-slate-200 bg-white shadow-inner focus-within:border-indigo-400 focus-within:ring-indigo-400/20",
+    inputArea: isDarkMode ? "text-slate-100 placeholder:text-slate-600" : "text-slate-800 placeholder:text-slate-400",
+    
+    modalContainer: isDarkMode ? "border-white/10 bg-[#0B0F19] shadow-[0_0_40px_rgba(0,0,0,0.5)]" : "border-slate-200 bg-white shadow-[0_10px_40px_rgba(0,0,0,0.1)]",
+    modalTextMain: isDarkMode ? "text-white" : "text-slate-900",
+    modalTextSub: isDarkMode ? "text-slate-400" : "text-slate-500",
+    modalInput: isDarkMode ? "border-white/10 bg-white/5 text-slate-200 focus:bg-white/10" : "border-slate-200 bg-slate-50 text-slate-800 focus:bg-white focus:border-indigo-400 shadow-inner",
+    
+    reportScoreBox: isDarkMode ? "from-indigo-900/40 to-purple-900/40 border-indigo-500/20" : "from-indigo-50 to-purple-50 border-indigo-200 shadow-sm",
+    reportScoreVal: isDarkMode ? "text-white" : "text-indigo-900",
+    reportTag: isDarkMode ? "bg-indigo-500/20 text-indigo-300 border-indigo-500/30 shadow-[0_0_15px_rgba(99,102,241,0.2)]" : "bg-indigo-100 text-indigo-700 border-indigo-300 shadow-sm",
+    dimBox: isDarkMode ? "border-white/5 bg-white/[0.02]" : "border-slate-200/60 bg-slate-50 shadow-sm",
+    dimText: isDarkMode ? "text-slate-400" : "text-slate-500",
+    advBox: isDarkMode ? "bg-emerald-500/5 border-emerald-500/10" : "bg-emerald-50 border-emerald-200/60",
+    advList: isDarkMode ? "border-emerald-500/30 text-emerald-300 text-slate-400" : "border-emerald-300 text-emerald-700 text-slate-600",
+    disBox: isDarkMode ? "bg-rose-500/5 border-rose-500/10" : "bg-rose-50 border-rose-200/60",
+    disList: isDarkMode ? "border-rose-500/30 text-rose-300 text-slate-400" : "border-rose-300 text-rose-700 text-slate-600",
+    coachBox: isDarkMode ? "from-indigo-500/10 to-purple-500/5 border-indigo-500/20 text-indigo-200" : "from-indigo-100 to-purple-50 border-indigo-200 text-indigo-800 shadow-sm",
+    adviceBox: isDarkMode ? "bg-indigo-500/5 border-indigo-500/20 text-slate-300" : "bg-indigo-50 border-indigo-200/60 text-slate-700",
+    
+    scrollThumb: isDarkMode ? "rgba(255, 255, 255, 0.15)" : "rgba(0, 0, 0, 0.15)",
+    scrollThumbHover: isDarkMode ? "rgba(255, 255, 255, 0.25)" : "rgba(0, 0, 0, 0.25)",
+  };
+
+  const [currentQuestion, setCurrentQuestion] = useState(PRESET_QUESTIONS[0].value);
+  
+  const [isStarted, setIsStarted] = useState(false);
+  const [messages, setMessages] = useState<Message[]>([]);
+  
+  const [input, setInput] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [activeSpeaker, setActiveSpeaker] = useState<string | null>(null);
+  
+  const [timeLeft, setTimeLeft] = useState(900);
+  const [isPaused, setIsPaused] = useState(false);
+  
+  const [report, setReport] = useState<EvaluationReport | null>(null);
+  const [showReportModal, setShowReportModal] = useState(false);
+  
+  // 核心新增：控制报告弹窗内的 Tab 切换（诊断结果 vs 原始记录）
+  const [reportTab, setReportTab] = useState<'report' | 'history'>('report');
+
+  const [showCustomModal, setShowCustomModal] = useState(false);
+  const [customInputText, setCustomInputText] = useState("");
+  const [generatingQ, setGeneratingQ] = useState(false);
+  const [showJdModal, setShowJdModal] = useState(false);
+  const [jdInputText, setJdInputText] = useState("");
+  const [generatingJdQ, setGeneratingJdQ] = useState(false);
+
+  const chatEndRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (!isStarted || timeLeft <= 0 || isPaused) return; 
+    const timer = setInterval(() => setTimeLeft((prev) => prev - 1), 1000);
+    return () => clearInterval(timer);
+  }, [isStarted, timeLeft, isPaused]);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, loading, isStarted]);
+
+  const formatTime = (seconds: number) => {
+    const m = Math.floor(seconds / 60);
+    const s = seconds % 60;
+    return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
+  };
+
+  const startInterview = () => {
+    setIsStarted(true);
+    setMessages([{
+      id: Date.now().toString(), speaker: "张哲 (Leader)",
+      text: "大家好，看大家都准备好了！针对这次给出的题目，建议大家先花 2 分钟进行破题，明确整体目标定位和核心用户，再往下梳理核心方案，大家怎么看？",
+      isUser: false, avatarBg: "bg-gradient-to-br from-blue-500 to-cyan-400"
+    }]);
+  };
+
+  const resetDiscussion = (newQ: string) => {
+    setCurrentQuestion(newQ);
+    if (isStarted) {
+      setTimeLeft(900);
+      setIsPaused(false);
+      setMessages([{
+        id: Date.now().toString(), speaker: "张哲 (Leader)",
+        text: "大家好！我们已经拿到新的讨论题，为了更高效地得出最终的团队结论，建议我们先花 2 分钟统一对核心场景的理解，之后再进行具体设计，大家赞同吗？",
+        isUser: false, avatarBg: "bg-gradient-to-br from-blue-500 to-cyan-400"
+      }]);
+    }
+  };
+
+  const handleAiGenerateQuestion = async () => {
+    if (generatingQ) return;
+    setGeneratingQ(true);
+    try {
+      const res = await fetch("/api/interview", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "generate_question" }),
+      });
+      const data = await res.json();
+      if (res.ok && data.question) {
+        resetDiscussion(data.question);
+      } else {
+        alert(`❌ AI 出题失败: ${data.error || '请求异常，请检查网络或 API Key'}`);
+      }
+    } catch (err: any) { 
+      alert(`网络异常: ${err.message || '无法连接到后端服务器'}`); 
+    } finally { setGeneratingQ(false); }
+  };
+
+  const handleApplyCustomQuestion = () => {
+    if (!customInputText.trim()) return;
+    resetDiscussion(customInputText.trim());
+    setShowCustomModal(false);
+    setCustomInputText("");
+  };
+
+  const handleGenerateFromJd = async () => {
+    if (!jdInputText.trim() || generatingJdQ) return;
+    setGeneratingJdQ(true);
+    try {
+      const res = await fetch("/api/interview", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "generate_from_jd", jdText: jdInputText.trim() }),
+      });
+      const data = await res.json();
+      if (res.ok && data.question) {
+        resetDiscussion(data.question); setShowJdModal(false); setJdInputText("");
+      } else {
+        alert(`❌ JD 解析出题失败: ${data.error || '请求异常'}`);
+      }
+    } catch (err: any) { 
+      alert(`网络异常: ${err.message || '无法连接到后端'}`); 
+    } finally { setGeneratingJdQ(false); }
+  };
+
+  const handleSend = async () => {
+    if (!isStarted || !input.trim() || loading) return;
+    const userMsg: Message = {
+      id: Date.now().toString(), speaker: "候选人 (你)", text: input.trim(),
+      isUser: true, avatarBg: "bg-gradient-to-br from-indigo-500 to-purple-600",
+    };
+    const updatedMessages = [...messages, userMsg];
+    setMessages(updatedMessages); setInput(""); setLoading(true); setActiveSpeaker("user");
+
+    if (textareaRef.current) textareaRef.current.style.height = "auto";
+
+    try {
+      const historyForApi = updatedMessages.map((m) => ({
+        role: m.isUser ? "user" : "assistant", content: `${m.speaker}: ${m.text}`,
+      }));
+      const res = await fetch("/api/interview", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "next_speaker", currentQuestion, history: historyForApi }),
+      });
+      const data = await res.json();
+      
+      if (res.ok) {
+        const bgMap: Record<string, string> = {
+          timer: "bg-gradient-to-br from-blue-500 to-cyan-400",
+          challenger: "bg-gradient-to-br from-rose-500 to-orange-400",
+          peacemaker: "bg-gradient-to-br from-amber-400 to-orange-500",
+        };
+        const aiMsg: Message = {
+          id: (Date.now() + 1).toString(), speaker: data.speakerName, text: data.text,
+          isUser: false, avatarBg: bgMap[data.speakerId] || "bg-indigo-500",
+        };
+        setActiveSpeaker(data.speakerId);
+        setMessages((prev) => [...prev, aiMsg]);
+      } else {
+        alert(`❌ AI 队友接话失败:\n\n错误信息：${data.error?.message || data.error || '请检查代理平台余额或模型配置'}`);
+      }
+    } catch (err: any) { 
+      alert(`❌ 发送异常:\n\n无法连接到服务器，原因：${err.message}`); 
+    } finally {
+      setLoading(false); setTimeout(() => setActiveSpeaker(null), 1500);
+    }
+  };
+
+  const handleFinish = async () => {
+    setLoading(true);
+    try {
+      const historyForApi = messages.map((m) => ({
+        role: m.isUser ? "user" : "assistant", content: `${m.speaker}: ${m.text}`,
+      }));
+      const res = await fetch("/api/interview", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "evaluate", history: historyForApi }),
+      });
+      const data = await res.json();
+      if (res.ok) { 
+        setReport(data); 
+        setReportTab('report'); // 每次新生成报告时，默认重置到报告页签
+        setShowReportModal(true); 
+      } else {
+        alert(`❌ 生成报告失败: ${data.error?.message || data.error || '请检查大模型是否支持 JSON Mode'}`);
+      }
+    } catch (err: any) { 
+      alert(`❌ 生成报告网络异常: ${err.message}`); 
+    } finally { setLoading(false); }
+  };
+
+  return (
+    <>
+      <style dangerouslySetInnerHTML={{__html: `
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: ${theme.scrollThumb}; border-radius: 10px; transition: background 0.3s; }
+        ::-webkit-scrollbar-thumb:hover { background: ${theme.scrollThumbHover}; }
+      `}} />
+
+      {/* Root Container */}
+      <div className={`relative flex h-screen w-screen flex-col font-sans overflow-hidden transition-colors duration-700 ease-in-out ${theme.bgRoot}`}>
+        
+        {/* 高级环境光晕 Ambient Glow */}
+        <div className="absolute inset-0 z-0 overflow-hidden pointer-events-none transition-opacity duration-700">
+          <div className={`absolute -top-[40%] -left-[20%] w-[80%] h-[80%] rounded-full blur-[120px] transition-colors duration-700 ${theme.glowTop}`} />
+          <div className={`absolute bottom-[10%] -right-[10%] w-[50%] h-[50%] rounded-full blur-[100px] transition-colors duration-700 ${theme.glowBottom}`} />
+        </div>
+
+        {/* Header */}
+        <header className={`relative z-10 flex h-16 items-center justify-between border-b px-6 backdrop-blur-xl transition-all duration-500 ${theme.header}`}>
+          <div className="flex items-center gap-4">
+            <div className="relative flex h-4 w-4 items-center justify-center">
+              {isStarted && <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-50"></span>}
+              <span className={`relative inline-flex h-2.5 w-2.5 rounded-full ${isStarted ? 'bg-emerald-500 shadow-[0_0_10px_#10b981]' : 'bg-slate-400'}`}></span>
+            </div>
+            <h1 className={`font-semibold tracking-wide text-sm md:text-base bg-gradient-to-r bg-clip-text text-transparent transition-all duration-500 ${theme.titleText}`}>
+              AI Product Manager Assessment
+            </h1>
+          </div>
+          
+          <div className="flex items-center gap-4">
+            
+            {/* 日月切换按钮 */}
+            <button
+              onClick={() => setIsDarkMode(!isDarkMode)}
+              className={`relative flex h-9 w-9 items-center justify-center rounded-xl border transition-all duration-300 ease-in-out active:scale-90 ${
+                isDarkMode 
+                  ? "border-white/10 bg-white/10 text-amber-300 hover:bg-white/20 hover:shadow-[0_0_15px_rgba(251,191,36,0.2)]" 
+                  : "border-slate-200 bg-white text-indigo-500 hover:bg-slate-50 shadow-sm hover:shadow-md"
+              }`}
+            >
+              <div className={`absolute transition-all duration-500 ${isDarkMode ? 'rotate-0 opacity-100 scale-100' : '-rotate-90 opacity-0 scale-50'}`}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.389 5.389 0 0 1-4.4 2.26 5.403 5.403 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z"/></svg>
+              </div>
+              <div className={`absolute transition-all duration-500 ${!isDarkMode ? 'rotate-0 opacity-100 scale-100' : 'rotate-90 opacity-0 scale-50'}`}>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+              </div>
+            </button>
+
+            {/* 根据是否开始显示不同操作组 */}
+            {!isStarted ? (
+              <button onClick={startInterview} className="group relative rounded-xl bg-indigo-600 px-6 py-2 text-sm font-bold text-white transition-all hover:bg-indigo-500 active:scale-95 shadow-[0_0_20px_rgba(99,102,241,0.4)] animate-pulse hover:animate-none">
+                🚀 开始正式群面
+              </button>
+            ) : (
+              <>
+                <div className={`flex items-center gap-2 rounded-xl p-1 border backdrop-blur-sm transition-all duration-500 ${theme.timerText}`}>
+                  <div className="px-3 py-1 font-mono text-sm tracking-wide">
+                    {formatTime(timeLeft)}
+                  </div>
+                  <button
+                    onClick={() => setIsPaused(!isPaused)}
+                    className={`rounded-lg px-3 py-1 text-xs font-medium border transition-all duration-300 ${isPaused ? theme.btnPauseOn : theme.btnPauseOff}`}
+                  >
+                    {isPaused ? "▶ 恢复" : "⏸ 暂停"}
+                  </button>
+                </div>
+                <button onClick={handleFinish} disabled={loading} className="group relative rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white transition-all hover:bg-indigo-500 active:scale-95 disabled:opacity-50 shadow-md">
+                  <span className="relative">{loading ? "Diagnosing..." : "生成评估报告"}</span>
+                </button>
+              </>
+            )}
+          </div>
+        </header>
+
+        {/* Main Body */}
+        <div className="relative z-10 flex flex-1 overflow-hidden">
+          
+          {/* Sidebar */}
+          <div className={`w-72 flex-shrink-0 border-r p-4 flex flex-col gap-3 overflow-y-auto backdrop-blur-sm transition-all duration-500 ${theme.sidebar}`}>
+            <div className={`mb-2 px-2 text-[11px] font-bold tracking-widest uppercase ${theme.cardTextSub}`}>Participants</div>
+            {[
+              { id: "timer", name: "张哲", role: "Leader / 控场" },
+              { id: "challenger", name: "李锐", role: "Challenger / 挑战" },
+              { id: "peacemaker", name: "王萌", role: "Peacemaker / 整合" },
+              { id: "user", name: "你 (Candidate)", role: "AI 产品经理" },
+            ].map((item) => {
+              const isActive = activeSpeaker === item.id;
+              return (
+                <div key={item.id} className={`relative flex items-center gap-4 rounded-2xl border p-3 transition-all duration-300 ${isActive ? theme.cardActive : theme.cardInactive}`}>
+                  {isActive && <div className="absolute inset-0 rounded-2xl ring-1 ring-indigo-400/30 animate-pulse pointer-events-none" />}
+                  <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full font-bold shadow-md transition-colors ${item.id === 'user' ? 'bg-gradient-to-br from-indigo-500 to-purple-600 text-white' : theme.avatarBg}`}>
+                    {item.name[0]}
+                  </div>
+                  <div className="flex flex-col">
+                    <span className={`text-sm font-semibold transition-colors ${isActive ? (isDarkMode?'text-white':'text-indigo-700') : theme.cardTextMain}`}>{item.name}</span>
+                    <span className={`text-[11px] mt-0.5 transition-colors ${theme.cardTextSub}`}>{item.role}</span>
+                  </div>
+                  {isActive && (
+                    <span className="absolute right-4 flex h-2 w-2">
+                      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-indigo-400 opacity-75"></span>
+                      <span className="relative inline-flex h-2 w-2 rounded-full bg-indigo-500"></span>
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Chat Area */}
+          <div className="flex flex-1 flex-col relative">
+            <div className={`border-b p-5 backdrop-blur-md transition-all duration-500 ${theme.topicPanel}`}>
+              <div className="flex flex-wrap items-center justify-between gap-4 mb-3">
+                <span className={`text-xs font-bold uppercase tracking-widest flex items-center gap-2 ${theme.topicTitle}`}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+                  Discussion Topic
+                </span>
+                <div className="flex items-center gap-2">
+                  <select onChange={(e) => resetDiscussion(e.target.value)} className={`h-8 rounded-lg border px-3 text-xs outline-none transition-colors ${theme.topicSelect}`}>
+                    {PRESET_QUESTIONS.map((q, idx) => <option key={idx} value={q.value} className={isDarkMode ? "bg-slate-900" : "bg-white"}>{q.label}</option>)}
+                  </select>
+                  <button onClick={handleAiGenerateQuestion} disabled={generatingQ} className="h-8 rounded-lg bg-indigo-500/10 border border-indigo-500/20 px-3 text-xs font-medium text-indigo-500 hover:bg-indigo-500/20 transition-colors">
+                    {generatingQ ? "🤖..." : "✨ AI 盲盒随机"}
+                  </button>
+                  <button onClick={() => setShowJdModal(true)} className="h-8 rounded-lg bg-amber-500/10 border border-amber-500/20 px-3 text-xs font-medium text-amber-500 hover:bg-amber-500/20 transition-colors">
+                    📋 贴 JD 靶向出题
+                  </button>
+                  <button onClick={() => setShowCustomModal(true)} className={`h-8 rounded-lg border px-3 text-xs transition-colors ${theme.btnAction}`}>
+                    ✏️ 现成真题
+                  </button>
+                </div>
+              </div>
+              <div className={`rounded-xl border p-4 text-sm leading-relaxed transition-colors duration-500 ${theme.topicText}`}>
+                {currentQuestion}
+              </div>
+            </div>
+
+            {/* 候场画面 vs 聊天画面 */}
+            {!isStarted ? (
+              <div className="flex-1 flex flex-col items-center justify-center opacity-80 animate-in fade-in zoom-in duration-500">
+                <div className="text-5xl mb-6 opacity-80">🛋️</div>
+                <h2 className={`text-2xl font-bold mb-3 transition-colors ${theme.modalTextMain}`}>候场室阅题中...</h2>
+                <p className={`text-sm transition-colors ${theme.modalTextSub}`}>你可以先思考上方议题，准备好后点击右上角 <span className="font-bold text-indigo-500">“开始正式群面”</span> 启动计时。</p>
+              </div>
+            ) : (
+              <div className="flex-1 overflow-y-auto p-6 space-y-6 scroll-smooth">
+                {messages.map((m) => (
+                  <div key={m.id} className={`flex flex-col ${m.isUser ? "items-end" : "items-start"}`}>
+                    <div className="flex items-center gap-2 mb-1.5 px-1"><span className={`text-[11px] font-medium ${theme.cardTextSub}`}>{m.speaker}</span></div>
+                    <div className={`max-w-2xl rounded-2xl px-5 py-3.5 text-[14px] leading-relaxed tracking-wide transition-colors duration-300 ${
+                      m.isUser ? "bg-gradient-to-br from-indigo-500 to-purple-600 text-white rounded-br-sm shadow-[0_4px_15px_rgba(99,102,241,0.2)]" : `${theme.aiBubble} rounded-bl-sm backdrop-blur-md`
+                    }`}>
+                      {m.text}
+                    </div>
+                  </div>
+                ))}
+                {loading && (
+                  <div className="flex items-center gap-3 px-2 py-4">
+                    <div className="flex gap-1.5">
+                      <span className="h-2 w-2 rounded-full bg-indigo-500/50 animate-bounce [animation-delay:-0.3s]"></span>
+                      <span className="h-2 w-2 rounded-full bg-indigo-500/50 animate-bounce [animation-delay:-0.15s]"></span>
+                      <span className="h-2 w-2 rounded-full bg-indigo-500/50 animate-bounce"></span>
+                    </div>
+                    <span className={`text-xs font-medium tracking-wider ${theme.cardTextSub}`}>AI 正在组织博弈话术...</span>
+                  </div>
+                )}
+                <div ref={chatEndRef} className="h-2" />
+              </div>
+            )}
+
+            <div className={`border-t p-5 backdrop-blur-xl transition-all duration-500 ${theme.inputPanel}`}>
+              <div className={`mx-auto max-w-4xl relative flex items-end gap-3 rounded-2xl border p-2 transition-all ${theme.inputBoxWrapper} ${!isStarted ? 'opacity-50 grayscale' : ''}`}>
+                <textarea
+                  ref={textareaRef} value={input}
+                  disabled={!isStarted || loading}
+                  onChange={(e) => { setInput(e.target.value); e.target.style.height = "auto"; e.target.style.height = `${Math.min(e.target.scrollHeight, 240)}px`; }}
+                  placeholder={!isStarted ? "面试尚未开始，请先点击右上角开始..." : "Type your insights here... (Enter 发送, Shift+Enter 换行)"}
+                  rows={2}
+                  onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(); } }}
+                  className={`flex-1 resize-y min-h-[44px] max-h-60 bg-transparent py-3 px-4 text-sm outline-none leading-relaxed custom-scrollbar transition-colors ${theme.inputArea} disabled:cursor-not-allowed`}
+                />
+                <button onClick={handleSend} disabled={!isStarted || loading || !input.trim()} className="mb-1 mr-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-[0_0_15px_rgba(99,102,241,0.3)] transition-all hover:bg-indigo-500 hover:scale-105 active:scale-95 disabled:opacity-30 disabled:hover:scale-100 disabled:shadow-none">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* MODALS */}
+      {showCustomModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-md transition-opacity">
+          <div className={`w-full max-w-lg rounded-3xl border p-8 transition-colors duration-500 ${theme.modalContainer}`}>
+            <h3 className={`text-xl font-bold mb-2 tracking-wide ${theme.modalTextMain}`}>自定义实战真题</h3>
+            <p className={`text-sm mb-6 ${theme.modalTextSub}`}>粘贴面经原题或任何你想挑战的业务场景。</p>
+            <textarea
+              value={customInputText} onChange={(e) => setCustomInputText(e.target.value)}
+              placeholder="e.g. 某本地生活平台为了提升留存，拟上线..." rows={5}
+              className={`w-full rounded-2xl border p-4 text-sm outline-none transition-colors mb-6 ${theme.modalInput}`}
+            />
+            <div className="flex justify-end gap-3">
+              <button onClick={() => setShowCustomModal(false)} className={`rounded-xl px-5 py-2.5 text-sm font-medium transition-colors ${theme.modalTextSub} hover:${theme.modalTextMain}`}>取消</button>
+              <button onClick={handleApplyCustomQuestion} className="rounded-xl bg-indigo-600 px-6 py-2.5 text-sm font-bold text-white hover:bg-indigo-500 transition-colors shadow-md">加载沙盘</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showJdModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-md transition-opacity">
+          <div className={`w-full max-w-lg rounded-3xl border border-amber-400/30 p-8 shadow-[0_0_50px_rgba(245,158,11,0.1)] transition-colors duration-500 ${isDarkMode ? 'bg-[#0B0F19]' : 'bg-white'}`}>
+            <h3 className="text-xl font-bold text-amber-500 mb-2 tracking-wide">靶向岗位出题</h3>
+            <p className={`text-sm mb-6 ${theme.modalTextSub}`}>粘贴真实 JD，让大模型反向拆解业务重点，定制专属高压题。</p>
+            <textarea
+              value={jdInputText} onChange={(e) => setJdInputText(e.target.value)}
+              placeholder="岗位职责：1. 负责大模型商业化落地... 2. 对 ROI 负责..." rows={6}
+              className={`w-full rounded-2xl border p-4 text-sm outline-none transition-colors mb-6 ${theme.modalInput}`}
+            />
+            <div className="flex justify-end gap-3">
+              <button onClick={() => setShowJdModal(false)} className={`rounded-xl px-5 py-2.5 text-sm font-medium transition-colors ${theme.modalTextSub} hover:${theme.modalTextMain}`}>取消</button>
+              <button onClick={handleGenerateFromJd} disabled={generatingJdQ || !jdInputText.trim()} className="rounded-xl bg-amber-500 px-6 py-2.5 text-sm font-bold text-white hover:bg-amber-400 disabled:opacity-50 transition-colors shadow-md">
+                {generatingJdQ ? "AI 解析中..." : "生成靶向考题"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showReportModal && report && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-md transition-opacity">
+          <div className={`w-full max-w-2xl rounded-3xl border p-8 flex flex-col max-h-[85vh] transition-colors duration-500 ${theme.modalContainer}`}>
+            
+            {/* 顶部 Header：分段控制器 + 关闭按钮 */}
+            <div className={`flex items-center justify-between border-b pb-5 mb-6 shrink-0 ${isDarkMode ? 'border-white/10' : 'border-slate-200'}`}>
+              
+              {/* 核心新增：分段控制器 (Segmented Control) */}
+              <div className={`flex p-1 rounded-xl border ${isDarkMode ? 'bg-black/20 border-white/10' : 'bg-slate-100 border-slate-200'}`}>
+                <button
+                  onClick={() => setReportTab('report')}
+                  className={`px-5 py-1.5 rounded-lg text-sm font-bold transition-all duration-300 ${
+                    reportTab === 'report' 
+                      ? (isDarkMode ? 'bg-white/10 text-white shadow-sm' : 'bg-white text-indigo-600 shadow-sm') 
+                      : (`${theme.modalTextSub} hover:text-indigo-400`)
+                  }`}
+                >
+                  📊 诊断结果
+                </button>
+                <button
+                  onClick={() => setReportTab('history')}
+                  className={`px-5 py-1.5 rounded-lg text-sm font-bold transition-all duration-300 ${
+                    reportTab === 'history' 
+                      ? (isDarkMode ? 'bg-white/10 text-white shadow-sm' : 'bg-white text-indigo-600 shadow-sm') 
+                      : (`${theme.modalTextSub} hover:text-indigo-400`)
+                  }`}
+                >
+                  💬 对话回放
+                </button>
+              </div>
+
+              <button onClick={() => setShowReportModal(false)} className={`rounded-full p-2 transition-colors ${theme.modalTextSub} hover:${theme.modalTextMain} ${isDarkMode ? 'hover:bg-white/10' : 'hover:bg-slate-100'}`}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              </button>
+            </div>
+
+            {/* 可滚动内容区：依据 reportTab 条件渲染 */}
+            <div className="overflow-y-auto pr-2 custom-scrollbar">
+              
+              {/* === 页签 1：诊断结果 === */}
+              {reportTab === 'report' ? (
+                <>
+                  <div className={`flex items-center justify-between rounded-2xl border p-6 mb-6 bg-gradient-to-r ${theme.reportScoreBox}`}>
+                    <div>
+                      <span className={`text-xs font-semibold uppercase tracking-widest ${isDarkMode ? 'text-indigo-300/70' : 'text-indigo-600/70'}`}>Overall Score</span>
+                      <div className="mt-1 flex items-baseline gap-1">
+                        <span className={`text-5xl font-black ${theme.reportScoreVal}`}>{report.score}</span>
+                        <span className="text-sm font-bold text-indigo-500">/ 100</span>
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <span className={`text-xs font-semibold uppercase tracking-widest ${isDarkMode ? 'text-indigo-300/70' : 'text-indigo-600/70'}`}>Role Anchor</span>
+                      <div className={`mt-2 inline-flex items-center justify-center rounded-xl px-4 py-1.5 text-sm font-bold border transition-colors ${theme.reportTag}`}>
+                        {report.role_tag}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-4 mb-8">
+                    {[
+                      { label: "逻辑思考 Logic", score: report.dimensions.logic, color: "text-blue-500" },
+                      { label: "领导力 Leadership", score: report.dimensions.leadership, color: "text-rose-500" },
+                      { label: "团队协作 Teamwork", score: report.dimensions.teamwork, color: "text-amber-500" },
+                      { label: "商业嗅觉 Business", score: report.dimensions.business_sense, color: "text-emerald-500" },
+                    ].map((dim, i) => (
+                      <div key={i} className={`rounded-2xl border p-4 flex justify-between items-center transition-colors ${theme.dimBox}`}>
+                        <span className={`text-xs font-medium ${theme.dimText}`}>{dim.label}</span>
+                        <div className="flex items-baseline gap-1">
+                          <span className={`text-xl font-bold ${dim.color}`}>{dim.score}</span>
+                          <span className="text-[10px] text-slate-400">/25</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="space-y-6 text-sm">
+                    <div className={`rounded-2xl border p-5 transition-colors ${theme.advBox}`}>
+                      <div className="flex items-center gap-2 mb-4">
+                        <div className="h-2 w-2 rounded-full bg-emerald-500 shadow-[0_0_8px_#10b981]" />
+                        <h4 className="font-bold text-emerald-600 dark:text-emerald-400">高光时刻 (STAR Anchor)</h4>
+                      </div>
+                      <ul className="space-y-4">
+                        {report.advantages.map((adv, i) => {
+                          const point = typeof adv === 'string' ? adv : (adv as any).point;
+                          const evidence = typeof adv === 'string' ? '' : (adv as any).evidence;
+                          return (
+                            <li key={i} className={`flex flex-col pl-4 border-l-2 ${isDarkMode ? 'border-emerald-500/30' : 'border-emerald-300'}`}>
+                              <span className={`font-semibold mb-1 ${isDarkMode ? 'text-emerald-300' : 'text-emerald-700'}`}>{point}</span>
+                              {evidence && <span className={`text-[13px] leading-relaxed ${theme.modalTextSub}`}>实证：{evidence}</span>}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+
+                    <div className={`rounded-2xl border p-5 transition-colors ${theme.disBox}`}>
+                      <div className="flex items-center gap-2 mb-4">
+                        <div className="h-2 w-2 rounded-full bg-rose-500 shadow-[0_0_8px_#f43f5e]" />
+                        <h4 className="font-bold text-rose-600 dark:text-rose-400">风险与短板 (Risk Areas)</h4>
+                      </div>
+                      <ul className="space-y-5">
+                        {report.disadvantages.map((dis, i) => {
+                          const point = typeof dis === 'string' ? dis : (dis as any).point;
+                          const evidence = typeof dis === 'string' ? '' : (dis as any).evidence;
+                          const betterAnswer = typeof dis === 'string' ? '' : (dis as any).better_answer_demo;
+                          return (
+                            <li key={i} className={`flex flex-col pl-4 border-l-2 ${isDarkMode ? 'border-rose-500/30' : 'border-rose-300'}`}>
+                              <span className={`font-semibold mb-1 ${isDarkMode ? 'text-rose-300' : 'text-rose-700'}`}>{point}</span>
+                              {evidence && <span className={`text-[13px] leading-relaxed mb-2 ${theme.modalTextSub}`}>实证：{evidence}</span>}
+                              
+                              {betterAnswer && (
+                                <div className={`mt-1 rounded-xl bg-gradient-to-r border p-3.5 text-[13px] leading-relaxed transition-colors ${theme.coachBox}`}>
+                                  <div className="font-bold mb-1 opacity-90">💡 满分话术 Coach：</div>
+                                  {betterAnswer}
+                                </div>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+
+                    <div className={`rounded-2xl border p-5 mt-6 transition-colors ${theme.adviceBox}`}>
+                      <div className="flex items-center gap-2 mb-3">
+                        <div className="h-2 w-2 rounded-full bg-indigo-500" />
+                        <h4 className="font-bold text-indigo-600 dark:text-indigo-400">HRG 迭代建议 (Actionable Advice)</h4>
+                      </div>
+                      <p className="leading-relaxed font-medium">
+                        {report.actionable_advice}
+                      </p>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                /* === 页签 2：原始对话回放 === */
+                <div className="space-y-5 pb-4">
+                  <div className={`mb-4 pb-2 border-b text-xs font-bold uppercase tracking-widest ${isDarkMode ? 'text-slate-500 border-white/10' : 'text-slate-400 border-slate-200'}`}>
+                    会议实录 (Chat Transcript)
+                  </div>
+                  {messages.map((m) => (
+                    <div key={m.id} className={`flex flex-col ${m.isUser ? "items-end" : "items-start"}`}>
+                      <div className="flex items-center gap-2 mb-1 px-1">
+                        <span className={`text-[11px] font-medium ${m.isUser ? (isDarkMode ? 'text-indigo-300' : 'text-indigo-600') : theme.cardTextSub}`}>
+                          {m.speaker}
+                        </span>
+                      </div>
+                      <div className={`max-w-[90%] rounded-2xl px-4 py-3 text-[13px] leading-relaxed tracking-wide transition-colors duration-300 ${
+                        m.isUser 
+                          ? "bg-gradient-to-br from-indigo-500 to-purple-600 text-white rounded-br-sm shadow-sm" 
+                          : `${theme.aiBubble} rounded-bl-sm`
+                      }`}>
+                        {m.text}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
