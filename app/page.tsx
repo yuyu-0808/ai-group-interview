@@ -284,10 +284,6 @@ export default function Home() {
   const [activeSpeaker, setActiveSpeaker] = useState<string | null>(null);
   // 语音输入相关状态
   const [isRecording, setIsRecording] = useState(false);
-  const [voiceSupported] = useState(() => {
-    if (typeof window === 'undefined') return false;
-    return !!(window as any).SpeechRecognition || !!(window as any).webkitSpeechRecognition;
-  });
   
   const [timeLeft, setTimeLeft] = useState(900);
   const [isPaused, setIsPaused] = useState(false);
@@ -312,10 +308,10 @@ export default function Home() {
 
   const chatEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  // 语音识别实例 + 录音起点内容 / 已识别的最终文本（用于增量拼接到输入框）
-  const recognitionRef = useRef<any>(null);
-  const voiceBaseRef = useRef('');
-  const voiceFinalRef = useRef('');
+  // MediaRecorder 录音流：点麦克风 → 录一段 → POST /api/asr → 后端调腾讯云一句话识别
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<BlobPart[]>([]);
+  const streamRef = useRef<MediaStream | null>(null);
 
   useEffect(() => {
     if (!isStarted || timeLeft <= 0 || isPaused) return; 
@@ -341,63 +337,99 @@ export default function Home() {
     el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
   };
 
-  // 语音输入开关：用浏览器 Web Speech API 识别中文语音，增量拼接到输入框
-  const toggleVoiceInput = () => {
-    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SR) {
-      alert('当前浏览器不支持语音识别，请使用 Chrome 或 Edge 浏览器。');
-      return;
-    }
-    // 正在录音 → 停止
+  // 语音输入：MediaRecorder 录一段，POST /api/asr 让后端调腾讯云一句话识别
+  const toggleVoiceInput = async () => {
     if (isRecording) {
-      recognitionRef.current?.stop();
+      // 正在录音 → 停止（onstop 回调里会 POST 识别）
+      mediaRecorderRef.current?.stop();
       return;
     }
-    const rec = new SR();
-    rec.lang = 'zh-CN';
-    rec.continuous = false;
-    rec.interimResults = true;
-    voiceBaseRef.current = input; // 记录开始录音时的已有内容
-    voiceFinalRef.current = '';
 
-    rec.onstart = () => setIsRecording(true);
-    rec.onresult = (e: any) => {
-      let finalText = '';
-      let interimText = '';
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        const t = e.results[i][0].transcript;
-        if (e.results[i].isFinal) finalText += t;
-        else interimText += t;
+    // 选择浏览器支持的音频 MIME（Chrome/Edge/Firefox → webm/opus；Safari → mp4）
+    const pickMime = (): string => {
+      if (typeof MediaRecorder === 'undefined') return '';
+      const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
+      for (const t of candidates) {
+        if (MediaRecorder.isTypeSupported(t)) return t;
       }
-      if (finalText) voiceFinalRef.current += finalText;
-      setInput(voiceBaseRef.current + voiceFinalRef.current + interimText);
-      adjustTextareaHeight();
+      return '';
     };
-    rec.onend = () => {
-      setIsRecording(false);
-      recognitionRef.current = null;
-      // 结束时去掉临时 interim，只保留最终识别结果
-      setInput(voiceBaseRef.current + voiceFinalRef.current);
-      adjustTextareaHeight();
-    };
-    rec.onerror = (e: any) => {
-      setIsRecording(false);
-      recognitionRef.current = null;
-      if (e.error && e.error !== 'aborted' && e.error !== 'no-speech') {
-        console.warn('语音识别错误:', e.error);
-        if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
-          alert('麦克风权限被拒绝，请在浏览器设置中允许麦克风访问。');
-        } else {
-          alert(`语音识别失败：${e.error}。请检查网络或改用键盘输入。`);
-        }
-      }
-    };
-    recognitionRef.current = rec;
+
+    let mimeType = '';
     try {
-      rec.start();
-    } catch {
+      mimeType = pickMime();
+      if (!mimeType) {
+        alert('当前浏览器不支持 MediaRecorder 录音，请使用 Chrome / Edge / Firefox 桌面版。');
+        return;
+      }
+
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      const mr = new MediaRecorder(stream, { mimeType });
+      mediaRecorderRef.current = mr;
+      audioChunksRef.current = [];
+
+      mr.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) audioChunksRef.current.push(e.data);
+      };
+
+      mr.onstop = async () => {
+        // 释放麦克风
+        streamRef.current?.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+        setIsRecording(false);
+
+        const chunks = audioChunksRef.current;
+        if (chunks.length === 0) return;
+
+        const blob = new Blob(chunks, { type: mimeType });
+        // 体积限制：≤3MB / ≤60秒（腾讯云一句话识别上限）
+        if (blob.size > 3 * 1024 * 1024) {
+          alert('录音过长（>3MB），请控制在一分钟以内');
+          return;
+        }
+
+        // 告诉后端音频格式：webm/opus → ogg-opus；mp4 → m4a
+        const ext = mimeType.includes('mp4') ? 'm4a' : 'webm';
+        const format = mimeType.includes('mp4') ? 'm4a' : 'ogg-opus';
+
+        const form = new FormData();
+        form.append('audio', blob, 'audio.' + ext);
+        form.append('format', format);
+
+        setLoading(true);
+        try {
+          const res = await fetch('/api/asr', { method: 'POST', body: form });
+          const data = await res.json();
+          if (res.ok && data.text) {
+            setInput((prev) => (prev ? prev.trimEnd() + ' ' + data.text : data.text));
+            adjustTextareaHeight();
+          } else if (data.code === 'NOT_CONFIGURED') {
+            alert(data.error || '腾讯云 ASR 密钥未配置');
+          } else {
+            alert('语音识别失败：' + (data.error || '未知错误'));
+          }
+        } catch (err: any) {
+          alert('网络异常：' + (err?.message || '无法连接到后端'));
+        } finally {
+          setLoading(false);
+        }
+      };
+
+      mr.start();
+      setIsRecording(true);
+    } catch (err: any) {
       setIsRecording(false);
-      recognitionRef.current = null;
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+      mediaRecorderRef.current = null;
+      if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
+        alert('麦克风权限被拒绝，请在浏览器设置中允许麦克风访问。');
+      } else if (err?.name === 'NotFoundError') {
+        alert('未检测到麦克风设备。');
+      } else {
+        alert('无法启动录音：' + (err?.message || err?.name || '未知错误'));
+      }
     }
   };
 
@@ -814,8 +846,8 @@ export default function Home() {
               <div className={`mx-auto max-w-4xl relative flex items-end gap-3 rounded-2xl border p-2 transition-all ${theme.inputBoxWrapper} ${!isStarted ? 'opacity-50 grayscale' : ''}`}>
                 <button
                   onClick={toggleVoiceInput}
-                  disabled={!isStarted || loading || !voiceSupported}
-                  title={!voiceSupported ? '当前浏览器不支持语音识别' : (isRecording ? '点击停止录音' : '语音输入')}
+                  disabled={!isStarted || loading}
+                  title={isRecording ? '点击停止录音' : '语音输入（点击开始录音，录完再点停止）'}
                   className={`mb-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-all active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed ${
                     isRecording
                       ? 'bg-rose-500 text-white shadow-[0_0_15px_rgba(244,63,94,0.5)] animate-pulse'
