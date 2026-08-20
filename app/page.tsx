@@ -1,6 +1,8 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
+import Link from "next/link";
+import { buildReportHtml } from "@/lib/reportHtml";
 
 type Message = {
   id: string;
@@ -17,7 +19,21 @@ type EvaluationReport = {
   advantages: { point: string; evidence: string }[];
   disadvantages: { point: string; evidence: string; better_answer_demo?: string }[];
   actionable_advice: string;
+  // 新增：结构化失分标签 + 典型问题（短板诊断数据来源，旧网关可能缺省）
+  loss_tags?: { label: string; dimension: string }[];
+  typical_issues?: { dimension: string; quote: string; note?: string }[];
 };
+
+// 维度中文名映射（专项训练 UI 展示用）
+const DIM_LABELS: Record<string, string> = {
+  logic: "逻辑思维",
+  leadership: "领导力",
+  teamwork: "团队协作",
+  business_sense: "商业敏感度",
+};
+
+// AI 队友回复前的模拟思考延迟（毫秒）：模拟真实群面节奏，给用户留出思考时间
+const AI_REPLY_DELAY_MS = 5000;
 
 // 岗位配置：每个岗位一套真题 + 盲盒出题 prompt
 // 群面多智能体 / BEI 评估逻辑本身岗位无关，只有「题库」和「出题 prompt」跟岗位绑定
@@ -128,6 +144,7 @@ const POSITIONS: Position[] = [
   }
 ];
 
+
 export default function Home() {
   const [isDarkMode, setIsDarkMode] = useState(false);
 
@@ -218,6 +235,36 @@ export default function Home() {
     }
   }, []);
 
+  // 专项补差模式进入：解析 URL 参数（/?mode=targeted&target=leadership），自动出定向题
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const m = params.get('mode');
+    const target = params.get('target');
+    if (m !== 'targeted' || !target) return;
+    setMode('targeted');
+    setTargetDimension(target);
+    // 用 sessionStorage 缓存题目，刷新时不重复出题（省 token）
+    const cacheKey = `targeted_q_${target}`;
+    const cached = sessionStorage.getItem(cacheKey);
+    if (cached) {
+      setCurrentQuestion(cached);
+      return;
+    }
+    (async () => {
+      try {
+        const res = await fetch('/api/interview', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'generate_targeted_question', targetDimension: target }),
+        });
+        const data = await res.json();
+        if (res.ok && data.question) {
+          setCurrentQuestion(data.question);
+          sessionStorage.setItem(cacheKey, data.question);
+        }
+      } catch {}
+    })();
+  }, []);
+
   useEffect(() => {
     localStorage.setItem('ai_interview_position', selectedPositionId);
   }, [selectedPositionId]);
@@ -235,6 +282,12 @@ export default function Home() {
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [activeSpeaker, setActiveSpeaker] = useState<string | null>(null);
+  // 语音输入相关状态
+  const [isRecording, setIsRecording] = useState(false);
+  const [voiceSupported] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return !!(window as any).SpeechRecognition || !!(window as any).webkitSpeechRecognition;
+  });
   
   const [timeLeft, setTimeLeft] = useState(900);
   const [isPaused, setIsPaused] = useState(false);
@@ -245,6 +298,11 @@ export default function Home() {
   // 核心新增：控制报告弹窗内的 Tab 切换（诊断结果 vs 原始记录）
   const [reportTab, setReportTab] = useState<'report' | 'history'>('report');
 
+  // 专项补差训练：训练模式 + 目标短板维度 + 本场开始时间戳
+  const [mode, setMode] = useState<'standard' | 'targeted'>('standard');
+  const [targetDimension, setTargetDimension] = useState<string | null>(null);
+  const [startedAt, setStartedAt] = useState<number | null>(null);
+
   const [showCustomModal, setShowCustomModal] = useState(false);
   const [customInputText, setCustomInputText] = useState("");
   const [generatingQ, setGeneratingQ] = useState(false);
@@ -254,6 +312,10 @@ export default function Home() {
 
   const chatEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  // 语音识别实例 + 录音起点内容 / 已识别的最终文本（用于增量拼接到输入框）
+  const recognitionRef = useRef<any>(null);
+  const voiceBaseRef = useRef('');
+  const voiceFinalRef = useRef('');
 
   useEffect(() => {
     if (!isStarted || timeLeft <= 0 || isPaused) return; 
@@ -271,8 +333,77 @@ export default function Home() {
     return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
   };
 
+  // 调整输入框高度（语音输入后 textarea 不会触发 onChange，需手动调）
+  const adjustTextareaHeight = () => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
+  };
+
+  // 语音输入开关：用浏览器 Web Speech API 识别中文语音，增量拼接到输入框
+  const toggleVoiceInput = () => {
+    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SR) {
+      alert('当前浏览器不支持语音识别，请使用 Chrome 或 Edge 浏览器。');
+      return;
+    }
+    // 正在录音 → 停止
+    if (isRecording) {
+      recognitionRef.current?.stop();
+      return;
+    }
+    const rec = new SR();
+    rec.lang = 'zh-CN';
+    rec.continuous = false;
+    rec.interimResults = true;
+    voiceBaseRef.current = input; // 记录开始录音时的已有内容
+    voiceFinalRef.current = '';
+
+    rec.onstart = () => setIsRecording(true);
+    rec.onresult = (e: any) => {
+      let finalText = '';
+      let interimText = '';
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const t = e.results[i][0].transcript;
+        if (e.results[i].isFinal) finalText += t;
+        else interimText += t;
+      }
+      if (finalText) voiceFinalRef.current += finalText;
+      setInput(voiceBaseRef.current + voiceFinalRef.current + interimText);
+      adjustTextareaHeight();
+    };
+    rec.onend = () => {
+      setIsRecording(false);
+      recognitionRef.current = null;
+      // 结束时去掉临时 interim，只保留最终识别结果
+      setInput(voiceBaseRef.current + voiceFinalRef.current);
+      adjustTextareaHeight();
+    };
+    rec.onerror = (e: any) => {
+      setIsRecording(false);
+      recognitionRef.current = null;
+      if (e.error && e.error !== 'aborted' && e.error !== 'no-speech') {
+        console.warn('语音识别错误:', e.error);
+        if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+          alert('麦克风权限被拒绝，请在浏览器设置中允许麦克风访问。');
+        } else {
+          alert(`语音识别失败：${e.error}。请检查网络或改用键盘输入。`);
+        }
+      }
+    };
+    recognitionRef.current = rec;
+    try {
+      rec.start();
+    } catch {
+      setIsRecording(false);
+      recognitionRef.current = null;
+    }
+  };
+
   const startInterview = () => {
     setIsStarted(true);
+    setStartedAt(Date.now());
     setMessages([{
       id: Date.now().toString(), speaker: "张哲 (Leader)",
       text: "大家好，看大家都准备好了！针对这次给出的题目，建议大家先花 2 分钟进行破题，明确整体目标定位和核心用户，再往下梳理核心方案，大家怎么看？",
@@ -282,6 +413,7 @@ export default function Home() {
 
   const resetDiscussion = (newQ: string) => {
     setCurrentQuestion(newQ);
+    setStartedAt(Date.now());
     if (isStarted) {
       setTimeLeft(900);
       setIsPaused(false);
@@ -369,7 +501,7 @@ export default function Home() {
       }));
       const res = await fetch("/api/interview", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "next_speaker", currentQuestion, history: historyForApi }),
+        body: JSON.stringify({ action: "next_speaker", currentQuestion, history: historyForApi, targetDimension: mode === 'targeted' ? targetDimension : null }),
       });
       const data = await res.json();
       
@@ -384,6 +516,8 @@ export default function Home() {
           isUser: false, avatarBg: bgMap[data.speakerId] || "bg-indigo-500",
         };
         setActiveSpeaker(data.speakerId);
+        // 模拟真实面试：AI 队友回复前停顿至少 5 秒，给用户留出思考时间
+        await new Promise((r) => setTimeout(r, AI_REPLY_DELAY_MS));
         setMessages((prev) => [...prev, aiMsg]);
       } else {
         alert(`❌ AI 队友接话失败:\n\n错误信息：${data.error?.message || data.error || '请检查代理平台余额或模型配置'}`);
@@ -393,6 +527,53 @@ export default function Home() {
     } finally {
       setLoading(false); setTimeout(() => setActiveSpeaker(null), 1500);
     }
+  };
+
+  // 保存单场训练记录到 SQLite（供短板诊断与成长看板使用）
+  const saveRecord = async (report: EvaluationReport) => {
+    try {
+      const record = {
+        session_id: `sess_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        position_id: selectedPosition.id,
+        position_label: selectedPosition.label,
+        question: currentQuestion,
+        mode,
+        target_dimension: mode === 'targeted' ? targetDimension : null,
+        started_at: startedAt ? new Date(startedAt).toISOString() : new Date().toISOString(),
+        duration_seconds: Math.max(0, 900 - timeLeft),
+        total_score: report.score,
+        role_tag: report.role_tag,
+        dimensions: report.dimensions,
+        loss_tags: report.loss_tags || [],
+        typical_issues: report.typical_issues || [],
+        actionable_advice: report.actionable_advice || '',
+        advantages: report.advantages || [],
+        disadvantages: report.disadvantages || [],
+        transcript: messages.map((m) => ({ speaker: m.speaker, text: m.text, isUser: m.isUser })),
+      };
+      await fetch('/api/growth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'save_record', record }),
+      });
+    } catch (err) {
+      console.warn('保存训练记录失败:', err);
+    }
+  };
+
+  // 下载 HTML 格式评估报告（自包含，可离线打开/打印/分享）
+  const downloadReportHtml = () => {
+    if (!report) return;
+    const html = buildReportHtml(report, messages, selectedPosition.label, mode, targetDimension);
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `AI群面评估报告_${new Date().toISOString().slice(0, 10)}.html`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
   };
 
   const handleFinish = async () => {
@@ -409,7 +590,8 @@ export default function Home() {
       if (res.ok) { 
         setReport(data); 
         setReportTab('report'); // 每次新生成报告时，默认重置到报告页签
-        setShowReportModal(true); 
+        setShowReportModal(true);
+        saveRecord(data); // 入库（异步，失败不影响报告展示）
       } else {
         alert(`❌ 生成报告失败: ${data.error?.message || data.error || '请检查大模型是否支持 JSON Mode'}`);
       }
@@ -450,6 +632,14 @@ export default function Home() {
           
           <div className="flex items-center gap-4">
             
+            {/* 成长看板入口 */}
+            <Link href="/dashboard" className={`flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-all ${
+              isDarkMode ? "border-white/10 text-slate-300 hover:bg-white/10" : "border-slate-200 text-slate-600 hover:bg-slate-50 shadow-sm"
+            }`}>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+              成长看板
+            </Link>
+
             {/* 日月切换按钮 */}
             <button
               onClick={() => setIsDarkMode(!isDarkMode)}
@@ -576,6 +766,12 @@ export default function Home() {
                   </button>
                 </div>
               </div>
+              {mode === 'targeted' && targetDimension && (
+                <div className={`mb-3 flex flex-wrap items-center gap-2 rounded-xl border px-4 py-2.5 text-xs ${isDarkMode ? 'bg-indigo-500/10 border-indigo-500/30 text-indigo-300' : 'bg-indigo-50 border-indigo-200 text-indigo-700'}`}>
+                  <span className="font-bold">⚡ 专项补差训练中</span>
+                  <span>目标短板：{DIM_LABELS[targetDimension] || targetDimension}（AI 队友将针对该维度高强度施压）</span>
+                </div>
+              )}
               <div className={`rounded-xl border p-4 text-sm leading-relaxed transition-colors duration-500 ${theme.topicText}`}>
                 {currentQuestion || "请选择题目，或使用「AI 盲盒随机」/「贴 JD 靶向出题」生成"}
               </div>
@@ -607,7 +803,7 @@ export default function Home() {
                       <span className="h-2 w-2 rounded-full bg-indigo-500/50 animate-bounce [animation-delay:-0.15s]"></span>
                       <span className="h-2 w-2 rounded-full bg-indigo-500/50 animate-bounce"></span>
                     </div>
-                    <span className={`text-xs font-medium tracking-wider ${theme.cardTextSub}`}>AI 正在组织博弈话术...</span>
+                    <span className={`text-xs font-medium tracking-wider ${theme.cardTextSub}`}>AI 队友正在思考中... 你可以趁机整理自己的思路</span>
                   </div>
                 )}
                 <div ref={chatEndRef} className="h-2" />
@@ -616,6 +812,23 @@ export default function Home() {
 
             <div className={`border-t p-5 backdrop-blur-xl transition-all duration-500 ${theme.inputPanel}`}>
               <div className={`mx-auto max-w-4xl relative flex items-end gap-3 rounded-2xl border p-2 transition-all ${theme.inputBoxWrapper} ${!isStarted ? 'opacity-50 grayscale' : ''}`}>
+                <button
+                  onClick={toggleVoiceInput}
+                  disabled={!isStarted || loading || !voiceSupported}
+                  title={!voiceSupported ? '当前浏览器不支持语音识别' : (isRecording ? '点击停止录音' : '语音输入')}
+                  className={`mb-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-all active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed ${
+                    isRecording
+                      ? 'bg-rose-500 text-white shadow-[0_0_15px_rgba(244,63,94,0.5)] animate-pulse'
+                      : 'bg-indigo-500/10 text-indigo-500 hover:bg-indigo-500/20'
+                  }`}
+                >
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                    <line x1="12" y1="19" x2="12" y2="23" />
+                    <line x1="8" y1="23" x2="16" y2="23" />
+                  </svg>
+                </button>
                 <textarea
                   ref={textareaRef} value={input}
                   disabled={!isStarted || loading}
@@ -704,9 +917,15 @@ export default function Home() {
                 </button>
               </div>
 
-              <button onClick={() => setShowReportModal(false)} className={`rounded-full p-2 transition-colors ${theme.modalTextSub} hover:${theme.modalTextMain} ${isDarkMode ? 'hover:bg-white/10' : 'hover:bg-slate-100'}`}>
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-              </button>
+              <div className="flex items-center gap-2">
+                <button onClick={downloadReportHtml} className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition-all ${isDarkMode ? 'border-white/10 text-indigo-300 hover:bg-white/10' : 'border-indigo-200 bg-indigo-50 text-indigo-600 hover:bg-indigo-100'}`}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  下载报告
+                </button>
+                <button onClick={() => setShowReportModal(false)} className={`rounded-full p-2 transition-colors ${theme.modalTextSub} hover:${theme.modalTextMain} ${isDarkMode ? 'hover:bg-white/10' : 'hover:bg-slate-100'}`}>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                </button>
+              </div>
             </div>
 
             {/* 可滚动内容区：依据 reportTab 条件渲染 */}
@@ -731,21 +950,42 @@ export default function Home() {
                     </div>
                   </div>
 
+                  {mode === 'targeted' && targetDimension && (
+                    <div className={`mb-6 rounded-2xl border p-4 text-sm ${isDarkMode ? 'bg-indigo-500/10 border-indigo-500/30 text-indigo-200' : 'bg-indigo-50 border-indigo-200 text-indigo-800'}`}>
+                      <div className="flex items-center gap-2 mb-2">
+                        <div className="h-2 w-2 rounded-full bg-indigo-500" />
+                        <span className="font-bold">专项补差复盘</span>
+                      </div>
+                      <p className="leading-relaxed">
+                        本场专项目标「{DIM_LABELS[targetDimension] || targetDimension}」得分 <span className="font-bold text-lg">{(report.dimensions as any)[targetDimension] ?? '-'}</span> / 25。
+                        {((report.dimensions as any)[targetDimension] ?? 0) >= 20
+                          ? ' 这一维度本场发挥不错，短板有回升迹象，继续保持。'
+                          : ' 这一维度仍是薄弱环节，建议继续针对它做定向补差训练。'}
+                      </p>
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-2 gap-4 mb-8">
                     {[
-                      { label: "逻辑思考 Logic", score: report.dimensions.logic, color: "text-blue-500" },
-                      { label: "领导力 Leadership", score: report.dimensions.leadership, color: "text-rose-500" },
-                      { label: "团队协作 Teamwork", score: report.dimensions.teamwork, color: "text-amber-500" },
-                      { label: "商业嗅觉 Business", score: report.dimensions.business_sense, color: "text-emerald-500" },
-                    ].map((dim, i) => (
-                      <div key={i} className={`rounded-2xl border p-4 flex justify-between items-center transition-colors ${theme.dimBox}`}>
-                        <span className={`text-xs font-medium ${theme.dimText}`}>{dim.label}</span>
-                        <div className="flex items-baseline gap-1">
-                          <span className={`text-xl font-bold ${dim.color}`}>{dim.score}</span>
-                          <span className="text-[10px] text-slate-400">/25</span>
+                      { key: 'logic', label: "逻辑思考 Logic", score: report.dimensions.logic, color: "text-blue-500" },
+                      { key: 'leadership', label: "领导力 Leadership", score: report.dimensions.leadership, color: "text-rose-500" },
+                      { key: 'teamwork', label: "团队协作 Teamwork", score: report.dimensions.teamwork, color: "text-amber-500" },
+                      { key: 'business_sense', label: "商业嗅觉 Business", score: report.dimensions.business_sense, color: "text-emerald-500" },
+                    ].map((dim, i) => {
+                      const isTarget = mode === 'targeted' && targetDimension === dim.key;
+                      return (
+                        <div key={i} className={`rounded-2xl border p-4 flex justify-between items-center transition-colors ${theme.dimBox} ${isTarget ? (isDarkMode ? 'ring-2 ring-indigo-400/60' : 'ring-2 ring-indigo-400') : ''}`}>
+                          <div className="flex flex-col gap-1">
+                            <span className={`text-xs font-medium ${theme.dimText}`}>{dim.label}</span>
+                            {isTarget && <span className={`text-[10px] font-bold ${isDarkMode ? 'text-indigo-300' : 'text-indigo-600'}`}>🎯 专项目标</span>}
+                          </div>
+                          <div className="flex items-baseline gap-1">
+                            <span className={`text-xl font-bold ${dim.color}`}>{dim.score}</span>
+                            <span className="text-[10px] text-slate-400">/25</span>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
 
                   <div className="space-y-6 text-sm">

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { getDimensionMeta } from '@/lib/dimensions';
 
 export const maxDuration = 60;
 
@@ -23,6 +24,20 @@ const AGENT_NAMES: Record<string, string> = {
   challenger: '李锐 (Challenger)',
   peacemaker: '王萌 (Peacemaker)'
 };
+
+// 专项补差训练：短板维度 → 调度施压策略
+// 核心思路：把该维度的「救场」压力交还给候选人，逼其在讨论中主动补位
+const PRESSURE_RULES: Record<string, string> = {
+  leadership: '减少控场与整合类角色的救场，把推进讨论、拍板决策、打破冷场的压力留给候选人；更多让 Challenger 抛出质疑与分歧，逼候选人站出来主导。',
+  logic: '让 Challenger 持续追问候选人论证中的逻辑漏洞、概念跳跃与因果断裂，要求其给出更严谨的推理链条。',
+  teamwork: '刻意制造观点分歧与冲突，让候选人去倾听、协调、整合各方意见；必要时 Challenger 与 Peacemaker 交替发难。',
+  business_sense: '让 Challenger 反复追问成本、ROI、定价与商业化落地的可行性，逼候选人把方案落到商业闭环。',
+};
+
+function getPressureRule(dim?: string | null): string {
+  if (!dim) return '';
+  return PRESSURE_RULES[dim] || PRESSURE_RULES.leadership;
+}
 
 // === 关键新增：每个角色的应急话术库 ===
 // LLM 解析/调用失败时，从对应角色的池子里随机抽一句，保证不会反复复读同一句话
@@ -171,7 +186,7 @@ async function callLLM(
 
 export async function POST(request: Request) {
   try {
-    const { action, history, currentQuestion, jdText, prompt } = await request.json();
+    const { action, history, currentQuestion, jdText, prompt, targetDimension } = await request.json();
     const { apiKey, baseUrl, model } = getEnvConfig();
 
     // 动作 1：两阶段 AI 队友接话 —— 先选人，再让人以自己人设说话
@@ -198,12 +213,17 @@ export async function POST(request: Request) {
   "speakerId": "challenger"
 }`;
 
+      // 专项补差：动态注入短板施压策略（常规场次 targetDimension 为空，不改变原逻辑）
+      const pressurePrompt = targetDimension
+        ? `\n\n## 本场为「专项补差训练」\n候选人的目标短板是「${getDimensionMeta(String(targetDimension)).label}」，调度时请刻意强化对该维度的施压：${getPressureRule(targetDimension)}`
+        : '';
+
       let selectedId = 'challenger';
       try {
         const rawRouting = await callLLM(baseUrl, apiKey, model, {
           model,
           messages: [
-            { role: 'system', content: `当前群面题目：【${currentQuestion}】\n\n${routerSystemPrompt}` },
+            { role: 'system', content: `当前群面题目：【${currentQuestion}】\n\n${routerSystemPrompt}${pressurePrompt}` },
             ...recentHistory,
           ],
           temperature: 0.4,
@@ -220,7 +240,11 @@ export async function POST(request: Request) {
       // ===== Stage 2：以选中角色的人设生成发言正文 =====
       // 关键：切换为单轮 prompt 而非多轮对话，避免 LLM 模仿历史里"张哲: ..."这种
       // "发言人: 内容"的多轮格式，产出幻觉前缀（如上一轮李锐误写"王蕾 (你): ..."）。
-      const rolePrompt = AGENT_PROMPTS[selectedId as keyof typeof AGENT_PROMPTS];
+      const baseRolePrompt = AGENT_PROMPTS[selectedId as keyof typeof AGENT_PROMPTS];
+      // 专项补差：给当前角色人设追加「对短板施压」指令
+      const rolePrompt = targetDimension
+        ? `${baseRolePrompt}\n\n【本场为专项补差训练，候选人的目标短板是「${getDimensionMeta(String(targetDimension)).label}」】\n请在发言中针对这一短板刻意施压：${getPressureRule(targetDimension)}`
+        : baseRolePrompt;
       let spokenText = '';
       try {
         const historyText = (Array.isArray(recentHistory) ? recentHistory : [])
@@ -290,8 +314,14 @@ ${historyText || '（暂无历史发言）'}
   "dimensions": { "logic": 23, "leadership": 20, "teamwork": 22, "business_sense": 21 },
   "advantages": [ { "point": "逻辑严密", "evidence": "候选人说了..." } ],
   "disadvantages": [ { "point": "把控滞后", "evidence": "候选人...", "better_answer_demo": "建议话术：..." } ],
-  "actionable_advice": "下次遭遇挑战顺势借机上位。"
-}`;
+  "actionable_advice": "下次遭遇挑战顺势借机上位。",
+  "loss_tags": [ { "label": "控场不足", "dimension": "leadership" } ],
+  "typical_issues": [ { "dimension": "logic", "quote": "候选人原话片段...", "note": "一句话点评" } ]
+}
+
+## 3. 新增字段说明
+- "loss_tags"：数组，2-4 个，每个元素含 "label"(精炼失分标签) 和 "dimension"(必须取值 logic/leadership/teamwork/business_sense 之一)。
+- "typical_issues"：数组，1-3 个，每个元素含 "dimension"(同上取值)、"quote"(必须逐字引述候选人原话)、"note"(一句话点评问题所在)。`;
 
       // 截断到最近 16 条，避免 prompt 过长挤占输出空间
       const recentHistory = Array.isArray(history) ? history.slice(-16) : [];
@@ -345,6 +375,27 @@ ${historyText || '（暂无历史发言）'}
 
       return NextResponse.json({
         question: rawContent || '【通用群面】请结合目标岗位的核心职责与常见业务场景，讨论一个典型的工作难题与解决方案。',
+      });
+    }
+
+    // 动作 5：专项补差出题 —— 根据短板维度生成定向题目（易暴露该短板的场景）
+    if (action === 'generate_targeted_question') {
+      const dimKey = String(targetDimension || '');
+      const meta = getDimensionMeta(dimKey);
+      const targetedPrompt = `你是一位顶级群面面试官。候选人当前最薄弱的胜任力维度是「${meta.label}」（${meta.labelEn}）。
+请针对这一短板出一道全新的群面讨论题，题目场景要偏向「${meta.weakQuestionDirection}」，让候选人必须在讨论中暴露并锻炼该维度。
+要求：明确业务冲突，80-130字，直接输出题目文本，不要解释出题意图、不要说废话。`;
+
+      const rawContent = await callLLM(baseUrl, apiKey, model, {
+        model,
+        messages: [{ role: 'system', content: targetedPrompt }],
+        temperature: 0.8,
+      });
+
+      return NextResponse.json({
+        question: rawContent?.trim() || `【专项补差·${meta.label}】请围绕「${meta.weakQuestionDirection}」展开一场群面讨论，并形成可落地的团队方案。`,
+        dimension: dimKey,
+        targetLabel: meta.label,
       });
     }
 
