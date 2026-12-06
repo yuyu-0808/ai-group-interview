@@ -76,7 +76,7 @@ BEI 测评引擎 ── 四维评分 + 原话锚点 + 角色定位
 npm install
 
 # 2. 配置环境变量（复制 .env.local 并填入你的 API Key）
-OPENAI_API_KEY=your_api_key
+OPENAI_API_KEY=
 OPENAI_BASE_URL=https://api.openai.com/v1   # 可换成任意兼容网关
 LLM_MODEL=gpt-4o-mini                        # 模型名可配置
 
